@@ -19,19 +19,22 @@ data class DayNightSplit(
 
 object SolarEngine {
 
-    // CONFIRM: your TS engine and NJDrive50 requirements have referenced
-    // both 30 and 40 minutes in different places. Both engines MUST match.
+    // Both current engines use 30 minutes.
+    // Confirm the governing rule separately before changing this value.
     private const val NIGHT_OFFSET_MS = 30 * 60 * 1000L
 
     private fun isValidDate(value: Date?): Boolean {
         return value != null
     }
 
-    private fun isValidCoordinates(latitude: Double, longitude: Double): Boolean {
+    private fun isValidCoordinates(
+        latitude: Double,
+        longitude: Double
+    ): Boolean {
         return latitude.isFinite() &&
-                longitude.isFinite() &&
-                latitude in -90.0..90.0 &&
-                longitude in -180.0..180.0
+            longitude.isFinite() &&
+            latitude in -90.0..90.0 &&
+            longitude in -180.0..180.0
     }
 
     private fun getOverlapMs(
@@ -40,7 +43,10 @@ object SolarEngine {
         windowStart: Long,
         windowEnd: Long
     ): Long {
-        return max(0L, min(rangeEnd, windowEnd) - max(rangeStart, windowStart))
+        return max(
+            0L,
+            min(rangeEnd, windowEnd) - max(rangeStart, windowStart)
+        )
     }
 
     private fun toSolarLookupDate(date: Date): Date {
@@ -66,16 +72,14 @@ object SolarEngine {
         civilNightEndMs: Long,
         civilNightStartMs: Long
     ): Boolean {
-        return timestampMs < civilNightEndMs || timestampMs >= civilNightStartMs
+        return timestampMs < civilNightEndMs ||
+            timestampMs >= civilNightStartMs
     }
 
     // -----------------------------------------------------------------
     // Sunrise/Sunset calculation
-    // Standard NOAA solar position algorithm (same basis as most
-    // sunrise/sunset libraries, including sunrise-sunset-js).
-    // Returns null/null if the sun does not rise or set that day
-    // (polar regions) — not expected for NJ, but handled safely.
     // -----------------------------------------------------------------
+
     private fun calculateSunriseSunset(
         latitude: Double,
         longitude: Double,
@@ -88,21 +92,45 @@ object SolarEngine {
         val month = cal.get(Calendar.MONTH) + 1
         val day = cal.get(Calendar.DAY_OF_MONTH)
 
-        val zenith = 90.833 // official sunrise/sunset zenith (accounts for refraction)
+        val zenith = 90.833
 
         val sunriseUtcMinutes = calculateSolarEventUtcMinutes(
-            year, month, day, latitude, longitude, zenith, isSunrise = true
+            year,
+            month,
+            day,
+            latitude,
+            longitude,
+            zenith,
+            isSunrise = true
         )
+
         val sunsetUtcMinutes = calculateSolarEventUtcMinutes(
-            year, month, day, latitude, longitude, zenith, isSunrise = false
+            year,
+            month,
+            day,
+            latitude,
+            longitude,
+            zenith,
+            isSunrise = false
         )
 
         if (sunriseUtcMinutes == null || sunsetUtcMinutes == null) {
             return Pair(null, null)
         }
 
-        val sunrise = utcMinutesToDate(year, month, day, sunriseUtcMinutes)
-        val sunset = utcMinutesToDate(year, month, day, sunsetUtcMinutes)
+        val sunrise = utcMinutesToDate(
+            year,
+            month,
+            day,
+            sunriseUtcMinutes
+        )
+
+        val sunset = utcMinutesToDate(
+            year,
+            month,
+            day,
+            sunsetUtcMinutes
+        )
 
         return Pair(sunrise, sunset)
     }
@@ -118,19 +146,28 @@ object SolarEngine {
     ): Double? {
         val n1 = floor(275.0 * month / 9.0)
         val n2 = floor((month + 9.0) / 12.0)
-        val n3 = 1.0 + floor((year - 4.0 * floor(year / 4.0) + 2.0) / 3.0)
+        val n3 = 1.0 +
+            floor((year - 4.0 * floor(year / 4.0) + 2.0) / 3.0)
         val n = n1 - (n2 * n3) + day - 30.0
 
         val lngHour = longitude / 15.0
-        val t = if (isSunrise) n + ((6.0 - lngHour) / 24.0) else n + ((18.0 - lngHour) / 24.0)
+        val t = if (isSunrise) {
+            n + ((6.0 - lngHour) / 24.0)
+        } else {
+            n + ((18.0 - lngHour) / 24.0)
+        }
 
         val m = (0.9856 * t) - 3.289
 
-        var l = m + (1.916 * sin(Math.toRadians(m))) +
-                (0.020 * sin(Math.toRadians(2 * m))) + 282.634
+        var l = m +
+            (1.916 * sin(Math.toRadians(m))) +
+            (0.020 * sin(Math.toRadians(2 * m))) +
+            282.634
         l = normalizeDegrees(l)
 
-        var ra = Math.toDegrees(atan(0.91764 * tan(Math.toRadians(l))))
+        var ra = Math.toDegrees(
+            atan(0.91764 * tan(Math.toRadians(l)))
+        )
         ra = normalizeDegrees(ra)
 
         val lQuadrant = floor(l / 90.0) * 90.0
@@ -141,11 +178,15 @@ object SolarEngine {
         val sinDec = 0.39782 * sin(Math.toRadians(l))
         val cosDec = cos(asin(sinDec))
 
-        val cosH = (cos(Math.toRadians(zenith)) - (sinDec * sin(Math.toRadians(latitude)))) /
-                (cosDec * cos(Math.toRadians(latitude)))
+        val cosH = (
+            cos(Math.toRadians(zenith)) -
+                (sinDec * sin(Math.toRadians(latitude)))
+            ) / (
+            cosDec * cos(Math.toRadians(latitude))
+            )
 
         if (cosH > 1.0 || cosH < -1.0) {
-            return null // sun never rises or never sets on this date/location
+            return null
         }
 
         val h = if (isSunrise) {
@@ -155,7 +196,7 @@ object SolarEngine {
         } / 15.0
 
         val time = h + ra - (0.06571 * t) - 6.622
-        val utcMinutes = ((time - lngHour) * 60.0)
+        val utcMinutes = (time - lngHour) * 60.0
 
         return normalizeMinutes(utcMinutes)
     }
@@ -174,13 +215,50 @@ object SolarEngine {
         return v
     }
 
-    private fun utcMinutesToDate(year: Int, month: Int, day: Int, utcMinutes: Double): Date {
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-        cal.set(year, month - 1, day, 0, 0, 0)
-        cal.set(Calendar.MILLISECOND, 0)
-        cal.add(Calendar.MINUTE, utcMinutes.toInt())
-        cal.add(Calendar.SECOND, ((utcMinutes - utcMinutes.toInt()) * 60).toInt())
-        return cal.time
+    private fun utcMinutesToDate(
+        year: Int,
+        month: Int,
+        day: Int,
+        utcMinutes: Double
+    ): Date {
+        val utcCalendar = Calendar.getInstance(
+            TimeZone.getTimeZone("UTC")
+        )
+        utcCalendar.clear()
+        utcCalendar.set(year, month - 1, day, 0, 0, 0)
+        utcCalendar.add(Calendar.MINUTE, utcMinutes.toInt())
+        utcCalendar.add(
+            Calendar.SECOND,
+            ((utcMinutes - utcMinutes.toInt()) * 60).toInt()
+        )
+
+        // The algorithm wraps UTC minutes into one day. Restore the UTC
+        // date that places this event on the requested local date.
+        //
+        // For example, a June sunset in New Jersey may occur after
+        // midnight UTC on the following UTC calendar day.
+        val localCalendar = Calendar.getInstance(
+            TimeZone.getDefault()
+        )
+
+        for (dayOffset in -1..1) {
+            val candidate = utcCalendar.clone() as Calendar
+            candidate.add(Calendar.DAY_OF_MONTH, dayOffset)
+
+            localCalendar.time = candidate.time
+
+            if (
+                localCalendar.get(Calendar.YEAR) == year &&
+                localCalendar.get(Calendar.MONTH) == month - 1 &&
+                localCalendar.get(Calendar.DAY_OF_MONTH) == day
+            ) {
+                return candidate.time
+            }
+        }
+
+        throw IllegalStateException(
+            "Could not resolve solar event for the requested local date."
+        )
     }
 
     // -----------------------------------------------------------------
@@ -198,9 +276,17 @@ object SolarEngine {
 
         return try {
             val lookupDate = toSolarLookupDate(date)
-            val (sunrise, sunset) = calculateSunriseSunset(latitude, longitude, lookupDate)
+            val (sunrise, sunset) = calculateSunriseSunset(
+                latitude,
+                longitude,
+                lookupDate
+            )
 
-            if (!isValidDate(sunrise) || !isValidDate(sunset) || sunset!!.time <= sunrise!!.time) {
+            if (
+                !isValidDate(sunrise) ||
+                !isValidDate(sunset) ||
+                sunset!!.time <= sunrise!!.time
+            ) {
                 SolarWindow(null, null)
             } else {
                 SolarWindow(sunrise, sunset)
@@ -210,17 +296,28 @@ object SolarEngine {
         }
     }
 
-    fun isNightDrive(timestampMs: Long, solarWindow: SolarWindow): Boolean {
+    fun isNightDrive(
+        timestampMs: Long,
+        solarWindow: SolarWindow
+    ): Boolean {
         val sunrise = solarWindow.sunrise
         val sunset = solarWindow.sunset
 
-        if (!isValidDate(sunrise) || !isValidDate(sunset)) return false
-        if (sunset!!.time <= sunrise!!.time) return false
+        if (!isValidDate(sunrise) || !isValidDate(sunset)) {
+            return false
+        }
+        if (sunset!!.time <= sunrise!!.time) {
+            return false
+        }
 
         val civilNightEndMs = getCivilNightEndMs(sunrise.time)
         val civilNightStartMs = getCivilNightStartMs(sunset.time)
 
-        return isBeforeDawnOrAfterDusk(timestampMs, civilNightEndMs, civilNightStartMs)
+        return isBeforeDawnOrAfterDusk(
+            timestampMs,
+            civilNightEndMs,
+            civilNightStartMs
+        )
     }
 
     fun isNight(
@@ -230,9 +327,18 @@ object SolarEngine {
         timestampMs: Long
     ): Boolean {
         val date = Date(timestampMs)
-        val solarWindow = getSolarWindowForDate(latitude, longitude, date)
+        val solarWindow = getSolarWindowForDate(
+            latitude,
+            longitude,
+            date
+        )
 
-        if (!isValidDate(solarWindow.sunrise) || !isValidDate(solarWindow.sunset)) return false
+        if (
+            !isValidDate(solarWindow.sunrise) ||
+            !isValidDate(solarWindow.sunset)
+        ) {
+            return false
+        }
 
         return isNightDrive(timestampMs, solarWindow)
     }
@@ -244,6 +350,7 @@ object SolarEngine {
     ): DayNightSplit {
         val startMs = startTime.time
         val endMs = endTime.time
+
         if (endMs <= startMs) {
             return DayNightSplit(0.0, 0.0, "unverified")
         }
@@ -265,13 +372,19 @@ object SolarEngine {
             cal.set(Calendar.MINUTE, 0)
             cal.set(Calendar.SECOND, 0)
             cal.set(Calendar.MILLISECOND, 0)
-            val nextMidnightMs = cal.time.time
 
+            val nextMidnightMs = cal.time.time
             val segmentEnd = min(nextMidnightMs, endMs)
             val segStart = cursor.time
             val segEnd = segmentEnd
 
-            if (!isValidDate(sunrise) || !isValidDate(sunset) || sunset!!.time <= sunrise!!.time) {
+            if (
+                !isValidDate(sunrise) ||
+                !isValidDate(sunset) ||
+                sunset!!.time <= sunrise!!.time
+            ) {
+                // Existing behavior retained for this isolated date fix.
+                // Unverified-time classification will be corrected separately.
                 nightMs += segEnd - segStart
                 anyUnverified = true
                 cursor = Date(segmentEnd)
@@ -281,7 +394,12 @@ object SolarEngine {
             val civilNightEndMs = getCivilNightEndMs(sunrise.time)
             val civilNightStartMs = getCivilNightStartMs(sunset.time)
 
-            val dayOverlap = getOverlapMs(segStart, segEnd, civilNightEndMs, civilNightStartMs)
+            val dayOverlap = getOverlapMs(
+                segStart,
+                segEnd,
+                civilNightEndMs,
+                civilNightStartMs
+            )
             val nightOverlap = (segEnd - segStart) - dayOverlap
 
             dayMs += dayOverlap

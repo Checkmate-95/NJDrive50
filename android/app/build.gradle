@@ -70,10 +70,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    // Disable Android tests (fixes build error)
+        // Run local unit tests only when -PrunSolarTests is supplied.
     testOptions {
         unitTests.all {
-            enabled = false
+            enabled = project.hasProperty("runSolarTests")
         }
         animationsDisabled = true
     }

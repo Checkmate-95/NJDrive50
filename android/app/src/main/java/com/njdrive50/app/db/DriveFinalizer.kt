@@ -2,19 +2,19 @@ package com.njdrive50.app.db
 
 import android.content.Context
 import java.util.Date
-import kotlin.math.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 object DriveFinalizer {
 
-    private const val MAX_ACCEPTABLE_ACCURACY_METERS = 30f
     private const val MAX_ALLOWED_GAP_MS = 60_000L
     private const val MIN_DURATION_MS = 60_000L
     private const val MIN_DISTANCE_METERS = 50.0
     private const val MIN_POINT_COUNT = 3
 
-    private data class Segment(val points: List<DrivePointEntity>)
+    private data class Segment(
+        val points: List<DrivePointEntity>
+    )
 
     suspend fun finalizeDrive(
         context: Context,
@@ -24,7 +24,6 @@ object DriveFinalizer {
 
         val driveId = session.driveId
         val points = dao.getPointsForDrive(driveId)
-
         val now = System.currentTimeMillis()
 
         if (points.isEmpty()) {
@@ -47,94 +46,89 @@ object DriveFinalizer {
         val first = points.first()
         val last = points.last()
 
-        val startedAtMs = first.timestampMs
-        val endedAtMs = last.timestampMs
+        // DAO returns points in timestamp order.
+        // This tracker will also supply the service's live mileage.
+        val distanceTracker = DriveDistanceTracker()
+        for (point in points) {
+            distanceTracker.addPoint(point)
+        }
+        val totalDistanceMeters = distanceTracker.distanceMeters
 
-        // Split into contiguous segments wherever a >60s gap occurs — this is
-        // what actually excludes paused time from duration/day-night/distance,
-        // rather than just flagging the drive as ESTIMATED.
+        // Retain the existing duration and lighting rules for this phase.
+        // Gaps greater than 60 seconds separate recording segments.
+        // Explicit pause handling and quality rules are separate changes.
         val segments = mutableListOf<Segment>()
-        var currentSegment = mutableListOf(points[0])
+        var currentSegment = mutableListOf(first)
 
-        var maxGapMs = 0L
         for (i in 0 until points.size - 1) {
-            val gap = points[i + 1].timestampMs - points[i].timestampMs
-            if (gap > maxGapMs) maxGapMs = gap
+            val current = points[i]
+            val next = points[i + 1]
+            val gapMs = next.timestampMs - current.timestampMs
 
-            if (gap > MAX_ALLOWED_GAP_MS) {
+            if (gapMs > MAX_ALLOWED_GAP_MS) {
                 segments.add(Segment(currentSegment))
-                currentSegment = mutableListOf(points[i + 1])
+                currentSegment = mutableListOf(next)
             } else {
-                currentSegment.add(points[i + 1])
+                currentSegment.add(next)
             }
         }
         segments.add(Segment(currentSegment))
 
-        val reliablePoints = points.filter {
-            it.accuracyMeters == null || it.accuracyMeters <= MAX_ACCEPTABLE_ACCURACY_METERS
-        }.ifEmpty { points }
-        val reliableSet = reliablePoints.toHashSet()
-
         var totalDurationMs = 0L
-        var totalDistanceMeters = 0.0
         var totalDayMs = 0L
         var totalNightMs = 0L
         var anyUnverifiedSegment = false
 
         for (segment in segments) {
-            val segPoints = segment.points
-            if (segPoints.size < 2) continue
+            val segmentPoints = segment.points
+            if (segmentPoints.size < 2) continue
 
-            val segStart = segPoints.first().timestampMs
-            val segEnd = segPoints.last().timestampMs
-            totalDurationMs += (segEnd - segStart)
+            val segmentStartMs = segmentPoints.first().timestampMs
+            val segmentEndMs = segmentPoints.last().timestampMs
 
-            val segReliable = segPoints.filter { reliableSet.contains(it) }.ifEmpty { segPoints }
-            for (i in 0 until segReliable.size - 1) {
-                val p1 = segReliable[i]
-                val p2 = segReliable[i + 1]
-                totalDistanceMeters += haversine(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
+            totalDurationMs += segmentEndMs - segmentStartMs
+
+            val split = SolarEngine.computeDayNightSplit(
+                Date(segmentStartMs),
+                Date(segmentEndMs)
+            ) { date ->
+                SolarEngine.getSolarWindowForDate(
+                    first.latitude,
+                    first.longitude,
+                    date
+                )
             }
 
-            val segSplit = SolarEngine.computeDayNightSplit(
-                Date(segStart),
-                Date(segEnd)
-            ) { date -> SolarEngine.getSolarWindowForDate(first.latitude, first.longitude, date) }
+            totalDayMs += (split.dayHours * 3_600_000.0).toLong()
+            totalNightMs += (split.nightHours * 3_600_000.0).toLong()
 
-            totalDayMs += (segSplit.dayHours * 3_600_000.0).toLong()
-            totalNightMs += (segSplit.nightHours * 3_600_000.0).toLong()
-
-            if (segSplit.mode == "unverified") {
+            if (split.mode == "unverified") {
                 anyUnverifiedSegment = true
             }
         }
 
-        val durationMs = totalDurationMs
-        val dayMs = totalDayMs
-        val nightMs = totalNightMs
-
         val driveType = when {
-            dayMs > 0 && nightMs > 0 -> "MIXED"
-            nightMs > 0 -> "NIGHT_ONLY"
-            dayMs > 0 -> "DAY_ONLY"
+            totalDayMs > 0 && totalNightMs > 0 -> "MIXED"
+            totalNightMs > 0 -> "NIGHT_ONLY"
+            totalDayMs > 0 -> "DAY_ONLY"
             else -> "UNKNOWN"
         }
 
         val verificationStatus = when {
-            durationMs < MIN_DURATION_MS -> "ESTIMATED"
+            totalDurationMs < MIN_DURATION_MS -> "ESTIMATED"
             points.size < MIN_POINT_COUNT -> "ESTIMATED"
             totalDistanceMeters < MIN_DISTANCE_METERS -> "ESTIMATED"
             anyUnverifiedSegment -> "ESTIMATED"
             else -> "VERIFIED"
         }
 
-        return@withContext FinalizedDriveEntity(
+        FinalizedDriveEntity(
             driveId = driveId,
-            startedAtMs = startedAtMs,
-            endedAtMs = endedAtMs,
-            durationMs = durationMs,
-            dayDurationMs = dayMs,
-            nightDurationMs = nightMs,
+            startedAtMs = first.timestampMs,
+            endedAtMs = last.timestampMs,
+            durationMs = totalDurationMs,
+            dayDurationMs = totalDayMs,
+            nightDurationMs = totalNightMs,
             distanceMeters = totalDistanceMeters,
             verificationStatus = verificationStatus,
             driveType = driveType,
@@ -142,19 +136,5 @@ object DriveFinalizer {
             finalizedAtMs = now,
             schemaVersion = 1
         )
-    }
-
-    private fun haversine(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-        val R = 6371000.0
-        val dLat = Math.toRadians(lat2 - lat1)
-        val dLon = Math.toRadians(lon2 - lon1)
-
-        val a = sin(dLat / 2).pow(2.0) +
-                cos(Math.toRadians(lat1)) *
-                cos(Math.toRadians(lat2)) *
-                sin(dLon / 2).pow(2.0)
-
-        val c = 2 * atan2(sqrt(a), sqrt(1 - a))
-        return R * c
     }
 }

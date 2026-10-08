@@ -21,7 +21,7 @@ interface DriveDao {
     @Query("""
         SELECT * FROM drive_points
         WHERE driveId = :driveId
-        ORDER BY timestampMs ASC
+        ORDER BY timestampMs ASC, id ASC
     """)
     suspend fun getPointsForDrive(driveId: String): List<DrivePointEntity>
 

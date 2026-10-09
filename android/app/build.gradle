@@ -103,6 +103,7 @@ dependencies {
 
     // Keep unit tests, remove AndroidTest
     testImplementation "junit:junit:4.13.2"
+    testImplementation "org.json:json:20260719"
 }
 
 apply from: "capacitor.build.gradle"

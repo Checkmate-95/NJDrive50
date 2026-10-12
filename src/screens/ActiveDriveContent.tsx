@@ -41,11 +41,6 @@ type ActiveDriveContentProps = {
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "")
 const ROUTE_TIMEOUT_MS = 8_000
-const FS_NOTIFICATION_ID = 1001
-const FS_CHANNEL_ID = "njdrive50_drive"
-
-let foregroundServiceStarted = false
-
 function safeNumber(value: unknown): number {
   const numberValue = Number(value)
   return Number.isFinite(numberValue) ? numberValue : 0
@@ -182,107 +177,22 @@ async function getAccurateMileage(
   }
 }
 
-async function ensureForegroundServiceChannel(): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return
-
-  try {
-    const { ForegroundService } = await import(
-      "@capawesome-team/capacitor-android-foreground-service"
-    )
-
-    await ForegroundService.createNotificationChannel({
-      id: FS_CHANNEL_ID,
-      name: "NJDrive50 Active Drive",
-      description: "Keeps your active drive timer and location tracking running.",
-      importance: 2,
-    })
-  } catch (error) {
-    console.warn("[ForegroundService] Channel setup failed:", error)
-  }
-}
-
-async function ensureForegroundServicePermission(): Promise<boolean> {
+async function ensureNativeNotificationPermission(): Promise<boolean> {
   if (!Capacitor.isNativePlatform()) return false
 
   try {
-    const { ForegroundService } = await import(
-      "@capawesome-team/capacitor-android-foreground-service"
-    )
-
-    const status = await ForegroundService.checkPermissions()
+    const status = await Drive.checkNotificationPermissions()
 
     if (status.display === "granted") {
-      return true
+      // App-level or channel settings may still block the notification.
+      return status.enabled
     }
 
-    const requested = await ForegroundService.requestPermissions()
-    return requested.display === "granted"
+    const requested = await Drive.requestNotificationPermissions()
+    return requested.display === "granted" && requested.enabled
   } catch (error) {
-    console.warn("[ForegroundService] Permission check failed:", error)
+    console.warn("[Drive] Notification permission check failed:", error)
     return false
-  }
-}
-
-async function startForegroundService(body: string): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return
-
-  try {
-    await ensureForegroundServiceChannel()
-
-    const { ForegroundService } = await import(
-      "@capawesome-team/capacitor-android-foreground-service"
-    )
-
-    await ForegroundService.startForegroundService({
-      id: FS_NOTIFICATION_ID,
-      title: "NJDrive50 — Drive Active",
-      body,
-      smallIcon: "ic_stat_drive",
-      silent: true,
-      notificationChannelId: FS_CHANNEL_ID,
-      serviceType: 8,
-    })
-
-    foregroundServiceStarted = true
-  } catch (error) {
-    console.warn("[ForegroundService] Unable to start:", error)
-    foregroundServiceStarted = false
-  }
-}
-
-async function updateForegroundService(body: string): Promise<void> {
-  if (!Capacitor.isNativePlatform() || !foregroundServiceStarted) return
-
-  try {
-    const { ForegroundService } = await import(
-      "@capawesome-team/capacitor-android-foreground-service"
-    )
-
-    await ForegroundService.updateForegroundService({
-      id: FS_NOTIFICATION_ID,
-      title: "NJDrive50 — Drive Active",
-      body,
-      smallIcon: "ic_stat_drive",
-      notificationChannelId: FS_CHANNEL_ID,
-    })
-  } catch (error) {
-    console.warn("[ForegroundService] Update failed:", error)
-  }
-}
-
-async function stopForegroundService(): Promise<void> {
-  foregroundServiceStarted = false
-
-  if (!Capacitor.isNativePlatform()) return
-
-  try {
-    const { ForegroundService } = await import(
-      "@capawesome-team/capacitor-android-foreground-service"
-    )
-
-    await ForegroundService.stopForegroundService()
-  } catch (error) {
-    console.warn("[ForegroundService] Stop failed:", error)
   }
 }
 
@@ -329,10 +239,10 @@ function mapFinalizedDriveToEntry(
       break
   }
 
-  // Native FinalizedDrive doesn't carry day/night clock-time ranges — only
+  // Native FinalizedDrive doesn't carry day/night clock-time ranges â€” only
   // the summed durations. Recompute the ranges here the same way
   // buildDriveSnapshot() does, anchored to the drive's start coordinate,
-  // so TodaysDrive/DriveHistory can render the "(7:32 AM – 8:15 AM)"
+  // so TodaysDrive/DriveHistory can render the "(7:32 AM â€“ 8:15 AM)"
   // annotation regardless of whether the drive was finalized natively
   // or via the JS fallback snapshot.
   let dayRangeStartMs: number | null = null
@@ -408,9 +318,6 @@ function ActiveDriveContent({
   const snapshotAbortRef = useRef<AbortController | null>(null)
   const wasRunningBeforeStopRef = useRef(false)
   const locationRequestRef = useRef<Promise<RouteCoord | null> | null>(null)
-  const notificationIntervalRef = useRef<ReturnType<typeof setInterval> | null>(
-    null
-  )
   const stopConfirmRef = useRef<HTMLDivElement | null>(null)
   const driveActionTokenRef = useRef(0)
 
@@ -426,8 +333,8 @@ function ActiveDriveContent({
   } = useActiveDriveStore()
 
   // driveId now lives in the persisted store (session.driveId), not a
-  // component ref — it must survive unmount/remount (e.g. navigating to
-  // Home and back via the "Drive Active — tap to resume" banner) or
+  // component ref â€” it must survive unmount/remount (e.g. navigating to
+  // Home and back via the "Drive Active â€” tap to resume" banner) or
   // pause/resume/stop would silently lose their target driveId.
   const driveId = session.driveId
 
@@ -442,18 +349,10 @@ function ActiveDriveContent({
   })
 }, [])
 
-  const clearNotificationInterval = useCallback(() => {
-    if (notificationIntervalRef.current !== null) {
-      globalThis.clearInterval(notificationIntervalRef.current)
-      notificationIntervalRef.current = null
-    }
-  }, [])
-
   const clearRuntimeLoops = useCallback(() => {
-  driveActionTokenRef.current += 1
-  clearLiveWatch()
-  clearNotificationInterval()
-}, [clearLiveWatch, clearNotificationInterval])
+    driveActionTokenRef.current += 1
+    clearLiveWatch()
+  }, [clearLiveWatch])
 
   const getCurrentLocation = useCallback(async (): Promise<RouteCoord | null> => {
     if (locationRequestRef.current) {
@@ -771,43 +670,6 @@ function ActiveDriveContent({
     return () => globalThis.clearInterval(intervalId)
   }, [getTotalActiveMs])
 
-  useEffect(() => {
-    if (!session.isRunning) {
-      clearNotificationInterval()
-      return
-    }
-
-    const syncNotification = () => {
-      const activeSession = useActiveDriveStore.getState().session
-      const elapsed = formatTime(
-        activeSession.dayMs +
-          activeSession.nightMs +
-          activeSession.unverifiedMs +
-          (activeSession.lastTickAt
-            ? Math.max(0, Date.now() - activeSession.lastTickAt)
-            : 0)
-      )
-
-      void updateForegroundService(
-        `${elapsed} elapsed · ${safeNumber(activeSession.liveMiles).toFixed(1)} mi`
-      )
-    }
-
-    const startupTimeout = globalThis.setTimeout(() => {
-      if (!mountedRef.current) return
-
-      syncNotification()
-      notificationIntervalRef.current = globalThis.setInterval(
-        syncNotification,
-        30_000
-      )
-    }, 2_000)
-
-    return () => {
-      globalThis.clearTimeout(startupTimeout)
-      clearNotificationInterval()
-    }
-  }, [clearNotificationInterval, session.isRunning])
 
       // Continuous live GPS stream for the on-screen dashboard.
   //
@@ -1000,7 +862,6 @@ function ActiveDriveContent({
   useEffect(() => {
     return () => {
       clearRuntimeLoops()
-      void stopForegroundService()
     }
   }, [clearRuntimeLoops])
 
@@ -1067,9 +928,8 @@ function ActiveDriveContent({
       setLocationError(null)
       setShowStopConfirm(false)
 
-      void startForegroundService("Drive started — tracking time and location")
 
-      // Native tracking is fire-and-forget from the UI's perspective — it
+      // Native tracking is fire-and-forget from the UI's perspective â€” it
       // runs independently of whatever happens to this JS poll below.
       try {
         await Drive.startDrive({ driveId: newDriveId })
@@ -1120,10 +980,10 @@ function ActiveDriveContent({
         return
       }
 
-      const notificationsAllowed = await ensureForegroundServicePermission()
+      const notificationsAllowed = await ensureNativeNotificationPermission()
       if (!notificationsAllowed) {
         setLocationError(
-          "Notification permission is needed to show active drive tracking on Android."
+          "Enable NJDrive50 notifications and its Drive Recording channel in Android settings to show active drive tracking."
         )
         return
       }
@@ -1144,7 +1004,6 @@ function ActiveDriveContent({
       setLocationError(null)
       setShowStopConfirm(false)
 
-      void startForegroundService("Drive resumed — tracking active")
 
       if (driveId) {
         try {
@@ -1152,7 +1011,7 @@ function ActiveDriveContent({
         } catch (error) {
           console.warn("[Drive] Native resumeDrive failed:", error)
 
-          // Native tracking never actually resumed — roll the JS store
+          // Native tracking never actually resumed â€” roll the JS store
           // back to paused rather than showing a "running" UI that
           // doesn't match what's actually being recorded.
           if (
@@ -1160,9 +1019,6 @@ function ActiveDriveContent({
             driveActionTokenRef.current === actionToken
           ) {
             pauseDrive(Date.now())
-            void updateForegroundService(
-              "Drive paused — tap Resume to continue"
-            )
             setLocationError(
               "Resume could not be confirmed with the tracking service. Please try again."
             )
@@ -1205,7 +1061,6 @@ function ActiveDriveContent({
       tick(undefined, now)
       pauseDrive(now)
 
-      void updateForegroundService("Drive paused — tap Resume to continue")
       setShowStopConfirm(false)
 
       if (driveId) {
@@ -1214,7 +1069,7 @@ function ActiveDriveContent({
         } catch (error) {
           console.warn("[Drive] Native pauseDrive failed:", error)
 
-          // Native tracking never actually paused — roll the JS store
+          // Native tracking never actually paused â€” roll the JS store
           // back to running rather than showing a "paused" UI that
           // doesn't match what's actually being recorded. This slightly
           // inflates the JS-side pausedMs by the round-trip time, but
@@ -1226,7 +1081,6 @@ function ActiveDriveContent({
             driveActionTokenRef.current === actionToken
           ) {
             resumeDrive(Date.now())
-            void updateForegroundService("Drive resumed — tracking active")
             setLocationError(
               "Pause could not be confirmed with the tracking service. Drive is still recording."
             )
@@ -1277,12 +1131,9 @@ function ActiveDriveContent({
       tick(undefined, stopRequestedAt)
       pauseDrive(stopRequestedAt)
 
-      void updateForegroundService(
-        "Drive paused — confirm Save and End to finish"
-      )
 
       if (driveId) {
-        // Not rolled back on failure here — handleSaveDrive() below sends
+        // Not rolled back on failure here â€” handleSaveDrive() below sends
         // ACTION_STOP directly regardless of whether this pause succeeded,
         // so native recording still terminates correctly. Just surface
         // that the pause confirmation itself didn't reach the service.
@@ -1367,7 +1218,6 @@ function ActiveDriveContent({
       saveDrive(driveToSave)
       setCurrentDrive(driveToSave)
 
-      void stopForegroundService()
 
       hardReset()
       setShowStopConfirm(false)
@@ -1502,7 +1352,7 @@ function ActiveDriveContent({
           {session.exceededMaxDuration && (
             <div className="mt-2 rounded-lg border border-red-300/40 bg-red-100/10 px-3 py-2 text-center">
               <p className="text-[10px] font-semibold text-red-200">
-                Drive exceeded maximum duration — please stop and save.
+                Drive exceeded maximum duration â€” please stop and save.
               </p>
             </div>
           )}
@@ -1557,7 +1407,7 @@ function ActiveDriveContent({
               <span className="text-[11px] font-semibold tracking-wide text-[#f9c80e]">
                 View full dashboard
               </span>
-              <span className="text-[11px] text-[#f9c80e]">→</span>
+              <span className="text-[11px] text-[#f9c80e]">â†’</span>
             </button>
           )}
         </section>
@@ -1798,15 +1648,15 @@ function ActiveDriveContent({
     return
   }
 
-  const notificationsAllowed = await ensureForegroundServicePermission()
+  const notificationsAllowed = await ensureNativeNotificationPermission()
   if (!notificationsAllowed) {
     setLocationError(
-      "Notification permission is needed to show active drive tracking on Android."
+      "Enable NJDrive50 notifications and its Drive Recording channel in Android settings to show active drive tracking."
     )
     return
   }
 
-  // Permissions granted — do NOT auto-start. The user must tap
+  // Permissions granted â€” do NOT auto-start. The user must tap
   // Start Timer again now that permissions are in place.
 }}
 

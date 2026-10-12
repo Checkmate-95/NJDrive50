@@ -1,10 +1,13 @@
 package com.njdrive50.app
 
 import android.Manifest
+import android.app.NotificationManager
+import android.os.Build
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationManagerCompat
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -34,6 +37,10 @@ import org.json.JSONObject
                 Manifest.permission.ACCESS_COARSE_LOCATION
             ],
             alias = "location"
+        ),
+        Permission(
+            strings = [Manifest.permission.POST_NOTIFICATIONS],
+            alias = "notifications"
         )
     ]
 )
@@ -76,6 +83,95 @@ class DrivePlugin : Plugin() {
         }
 
         return driveId
+    }
+
+    private fun hasNotificationRuntimePermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+
+    private fun resolveNotificationPermissions(call: PluginCall) {
+        if (destroyed) {
+            call.reject("Drive plugin is unavailable.", "PLUGIN_UNAVAILABLE")
+            return
+        }
+
+        try {
+            val runtimeAllowed = hasNotificationRuntimePermission()
+            val appEnabled = NotificationManagerCompat.from(context)
+                .areNotificationsEnabled()
+
+            val channelEnabled = if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ) {
+                val manager = context.getSystemService(
+                    NotificationManager::class.java
+                )
+                val channel = manager?.getNotificationChannel(
+                    DriveTrackingService.CHANNEL_ID
+                )
+
+                // Before the first service start, its channel may not exist.
+                manager != null && (
+                    channel == null ||
+                        channel.importance != NotificationManager.IMPORTANCE_NONE
+                )
+            } else {
+                true
+            }
+
+            call.resolve(
+                JSObject().apply {
+                    put("display", if (runtimeAllowed) "granted" else "denied")
+                    put("enabled", runtimeAllowed && appEnabled && channelEnabled)
+                }
+            )
+        } catch (error: Exception) {
+            Log.e(TAG, "Notification permission check failed.", error)
+            call.reject(
+                "Notification permission could not be checked.",
+                "READ_FAILED"
+            )
+        }
+    }
+
+    @PluginMethod
+    fun checkNotificationPermissions(call: PluginCall) {
+        resolveNotificationPermissions(call)
+    }
+
+    @PluginMethod
+    fun requestNotificationPermissions(call: PluginCall) {
+        if (destroyed) {
+            call.reject("Drive plugin is unavailable.", "PLUGIN_UNAVAILABLE")
+            return
+        }
+
+        if (hasNotificationRuntimePermission()) {
+            resolveNotificationPermissions(call)
+            return
+        }
+
+        try {
+            requestPermissionForAlias(
+                "notifications",
+                call,
+                "notificationPermsCallback"
+            )
+        } catch (error: Exception) {
+            Log.e(TAG, "Notification permission request failed.", error)
+            call.reject(
+                "Android could not request notification permission.",
+                "PERMISSION_REQUEST_FAILED"
+            )
+        }
+    }
+
+    @PermissionCallback
+    private fun notificationPermsCallback(call: PluginCall) {
+        resolveNotificationPermissions(call)
     }
 
     @PluginMethod

@@ -60,6 +60,7 @@ export type DriveRejectionCode =
   | 'INVALID_ARGUMENT'
   | 'PLUGIN_UNAVAILABLE'
   | 'PERMISSION_DENIED'
+  | 'PERMISSION_REQUEST_FAILED'
   | 'SERVICE_START_FAILED'
   | 'COMMAND_TIMEOUT'
   | 'COMMAND_OUTCOME_UNKNOWN'
@@ -195,7 +196,23 @@ export interface NativeDriveRoute {
   routeCoords: NativeDriveRouteCoord[]
 }
 
+export interface NativeNotificationPermissionStatus {
+  // Runtime permission is automatically treated as granted before Android 13.
+  display: 'granted' | 'denied'
+
+  // Also checks app notifications and the native drive notification channel.
+  // A granted runtime permission alone does not guarantee visibility.
+  enabled: boolean
+}
+
 export interface NativeDrivePlugin {
+  // Read-only notification permission and visibility check.
+  checkNotificationPermissions(): Promise<NativeNotificationPermissionStatus>
+
+  // Requests Android notification runtime permission when needed.
+  // Does not start recording or change disabled notification settings.
+  requestNotificationPermissions(): Promise<NativeNotificationPermissionStatus>
+
   // Resolves after Android accepts the location subscription.
   // This does not guarantee that a GPS fix has arrived.
   startDrive(options: StartDriveOptions): Promise<StartDriveResult>

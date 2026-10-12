@@ -46,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -54,7 +55,8 @@ class DriveTrackingService : Service() {
     companion object {
         const val CHANNEL_ID = "njdrive50_drive_channel"
         const val CHANNEL_NAME = "Drive Recording"
-        const val NOTIFICATION_ID = 1001
+        // Separate from the legacy Capawesome notification ID 1001.
+        const val NOTIFICATION_ID = 50050
 
         const val ACTION_START = "START_DRIVE"
         const val ACTION_STOP = "STOP_DRIVE"
@@ -73,6 +75,7 @@ class DriveTrackingService : Service() {
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
         private const val WAKE_LOCK_TAG = "NJDrive50::DriveTrackingWakeLock"
         private const val TAG = "DriveTrackingService"
+        private const val NOTIFICATION_REFRESH_INTERVAL_MS = 5_000L
 
         private const val ERROR_POINT_RETRY =
             "A GPS point could not be saved. Retrying."
@@ -140,6 +143,7 @@ class DriveTrackingService : Service() {
     private var liveTickJob: Job? = null
     private var tickQueued = false
     private var wakeLock: PowerManager.WakeLock? = null
+    private var lastNotificationAtElapsedMs: Long? = null
 
     private var activeDriveId: String? = null
     private var runtimeState: DriveRuntimeState? = null
@@ -1193,7 +1197,7 @@ class DriveTrackingService : Service() {
 
         freezeActiveClock()
         isStopping = true
-        publishLiveStats()
+        updateNotification()
         stopLocationUpdates()
         releaseWakeLock()
         heartbeatJob?.cancel()
@@ -1549,7 +1553,7 @@ class DriveTrackingService : Service() {
             return
         }
 
-        publishLiveStats()
+        updateNotification(force = false)
     }
 
     private fun initializeElapsedClock(session: DriveSessionEntity) {
@@ -1688,6 +1692,7 @@ class DriveTrackingService : Service() {
         progressNeedsReload = false
         activeClockAtAnchorMs = 0L
         activeClockRunning = false
+        lastNotificationAtElapsedMs = null
 
         DriveLiveState.clear()
 
@@ -1928,11 +1933,27 @@ class DriveTrackingService : Service() {
                 buildForegroundNotification(),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             )
+            lastNotificationAtElapsedMs = SystemClock.elapsedRealtime()
             true
         } catch (error: Exception) {
             Log.e(TAG, "Could not start foreground service.", error)
             false
         }
+    }
+
+    private fun formatNotificationDuration(durationMs: Long): String {
+        val seconds = durationMs.coerceIn(
+            0L,
+            DriveRecoveryRules.MAX_DURATION_MS
+        ) / 1_000L
+
+        return String.format(
+            Locale.US,
+            "%02d:%02d:%02d",
+            seconds / 3_600L,
+            (seconds % 3_600L) / 60L,
+            seconds % 60L
+        )
     }
 
     private fun buildForegroundNotification(): Notification {
@@ -1943,17 +1964,60 @@ class DriveTrackingService : Service() {
 
         val stopPendingIntent = PendingIntent.getService(
             this,
-            0,
+            NOTIFICATION_ID,
             stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val text = lastError ?: when {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+
+        val openPendingIntent = PendingIntent.getActivity(
+            this,
+            NOTIFICATION_ID + 1,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val text = when {
+            isStopping -> "Saving drive."
+            lastError != null -> checkNotNull(lastError)
+            multipleSessionsHeld -> "Multiple unfinished drives need attention."
             recoveryBlocked -> "Drive recovery needs attention."
             isPaused -> "Drive tracking is paused."
             activeDriveId == null -> "Preparing drive recording."
             else -> "Drive tracking is active."
         }
+
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        val durationMs = activeDurationMs(nowElapsedMs)
+        val hasBoundDrive = activeDriveId != null && !multipleSessionsHeld
+
+        val clockText = if (runtimeState != null && !recoveryBlocked) {
+            formatNotificationDuration(durationMs) + " active"
+        } else {
+            "Timing needs reconciliation"
+        }
+
+        val meters = distanceTracker.distanceMeters
+        val mileageText = if (
+            !progressNeedsReload && meters.isFinite() && meters >= 0.0
+        ) {
+            String.format(Locale.US, "%.1f mi", meters / 1609.344)
+        } else {
+            "Mileage needs refresh"
+        }
+
+        val progress = if (hasBoundDrive) {
+            "$clockText · $mileageText"
+        } else {
+            null
+        }
+
+        val clockRunning = hasBoundDrive &&
+            activeClockRunning && !isPaused && !isStopping && !recoveryBlocked
 
         val stopLabel = if (multipleSessionsHeld) {
             "Stop All Unfinished"
@@ -1961,28 +2025,61 @@ class DriveTrackingService : Service() {
             "Stop Drive"
         }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("NJDrive50 drive recording")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setContentIntent(openPendingIntent)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setShowWhen(clockRunning)
+            .setUsesChronometer(clockRunning)
             .addAction(
                 android.R.drawable.ic_media_pause,
                 stopLabel,
                 stopPendingIntent
             )
-            .build()
+
+        if (clockRunning) {
+            // Android renders the running stopwatch independently of JS.
+            // Native monotonic duration determines its display anchor.
+            builder.setWhen(System.currentTimeMillis() - durationMs)
+        }
+
+        if (progress != null) {
+            builder.setSubText(progress)
+            builder.setStyle(
+                NotificationCompat.BigTextStyle().bigText("$text\n$progress")
+            )
+        } else {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(text))
+        }
+
+        return builder.build()
     }
 
-    private fun updateNotification() {
+    private fun updateNotification(force: Boolean = true) {
         publishLiveStats()
+        if (isDestroying) return
+
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        val last = lastNotificationAtElapsedMs
+
+        if (
+            !force && last != null &&
+            nowElapsedMs - last < NOTIFICATION_REFRESH_INTERVAL_MS
+        ) {
+            return
+        }
 
         try {
-            getSystemService(NotificationManager::class.java)?.notify(
-                NOTIFICATION_ID,
-                buildForegroundNotification()
-            )
+            val manager = getSystemService(NotificationManager::class.java)
+                ?: return
+
+            manager.notify(NOTIFICATION_ID, buildForegroundNotification())
+            lastNotificationAtElapsedMs = nowElapsedMs
         } catch (error: Exception) {
             Log.w(TAG, "Could not update notification.", error)
         }

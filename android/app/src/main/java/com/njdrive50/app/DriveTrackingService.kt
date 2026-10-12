@@ -1139,17 +1139,10 @@ class DriveTrackingService : Service() {
             }
         }
 
-        // Existing cleanup behavior. Ownership preservation must be
-        // addressed before importing native-finalized drives by account.
-        try {
-            withContext(Dispatchers.IO) {
-                runtimeStore.delete(driveId)
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            Log.e(TAG, "Finalized metadata cleanup failed.", error)
-        }
+        // Keep private owner and pause metadata while the finalized Room
+        // record exists. Import must never assign an unknown owner by
+        // guessing the currently signed-in account.
+        // Explicit data deletion must remove both Room and this metadata.
     }
 
     private suspend fun stopDriveInternal(
@@ -1411,7 +1404,11 @@ class DriveTrackingService : Service() {
                     try {
                         val session = dao.getSession(driveId)
                         if (session == null || session.status != "ACTIVE") {
-                            runtimeStore.delete(driveId)
+                            // Finalized records still need private ownership
+                            // metadata for account-safe reads and import.
+                            if (dao.getFinalizedDrive(driveId) == null) {
+                                runtimeStore.delete(driveId)
+                            }
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled

@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.room.withTransaction
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -83,6 +84,50 @@ class DrivePlugin : Plugin() {
         }
 
         return driveId
+    }
+
+    private fun requiredUserId(call: PluginCall): String? {
+        val userId = call.getString("userId")?.takeIf { it.isNotBlank() }
+
+        if (userId == null) {
+            call.reject(
+                "Sign in before accessing native drive data.",
+                "AUTH_REQUIRED"
+            )
+        }
+
+        return userId
+    }
+
+    private suspend fun requireOwnedDrive(
+        driveId: String,
+        userId: String
+    ) {
+        withContext(Dispatchers.IO) {
+            val database = DriveDatabase.getInstance(context)
+
+            database.withTransaction {
+                val dao = database.driveDao()
+                val session = dao.getSession(driveId)
+
+                if (
+                    session == null &&
+                    dao.getFinalizedDrive(driveId) == null
+                ) {
+                    throw DriveOwnership.AccessException(
+                        "DRIVE_NOT_FOUND",
+                        "No native drive record exists for this drive."
+                    )
+                }
+
+                DriveOwnership.requireOwnedRuntime(
+                    driveId = driveId,
+                    userId = userId,
+                    read = DriveRuntimeStore(context).readSafely(driveId),
+                    expectedStartedAtMs = session?.startedAtMs
+                )
+            }
+        }
     }
 
     private fun hasNotificationRuntimePermission(): Boolean =
@@ -447,6 +492,7 @@ class DrivePlugin : Plugin() {
 
     @PluginMethod
     fun getLiveStats(call: PluginCall) {
+        val userId = requiredUserId(call) ?: return
         if (destroyed) {
             call.reject(
                 "Drive plugin is unavailable.",
@@ -461,6 +507,13 @@ class DrivePlugin : Plugin() {
                     database = DriveDatabase.getInstance(context),
                     runtimeStore = DriveRuntimeStore(context)
                 )
+
+                // NONE and unbound multi-session recovery contain no
+                // individual drive details. A bound drive must be owned.
+                val resultDriveId = fields["driveId"] as? String
+                if (resultDriveId != null) {
+                    requireOwnedDrive(resultDriveId, userId)
+                }
 
                 val result = JSObject()
 
@@ -481,6 +534,11 @@ class DrivePlugin : Plugin() {
                     "Native drive state is changing. Refresh native state.",
                     "LIVE_STATE_CHANGING"
                 )
+            } catch (access: DriveOwnership.AccessException) {
+                call.reject(
+                    access.message ?: "Native drive access was denied.",
+                    access.code
+                )
             } catch (error: Exception) {
                 Log.e(TAG, "Live drive read failed.", error)
                 call.reject(
@@ -493,6 +551,7 @@ class DrivePlugin : Plugin() {
 
     @PluginMethod
     fun getDriveRoute(call: PluginCall) {
+        val userId = requiredUserId(call) ?: return
         val driveId = requiredDriveId(call) ?: return
 
         if (destroyed) {
@@ -528,11 +587,17 @@ class DrivePlugin : Plugin() {
 
         scope.launch {
             try {
+                requireOwnedDrive(driveId, userId)
+
                 val preview = DriveRouteReader.read(
                     database = DriveDatabase.getInstance(context),
                     driveId = driveId,
                     maxPoints = maxPoints
                 )
+
+                // Reject if metadata disappeared or ownership changed
+                // while the route was being read.
+                requireOwnedDrive(driveId, userId)
 
                 val coordinates = org.json.JSONArray()
 
@@ -573,6 +638,11 @@ class DrivePlugin : Plugin() {
                     invalid.message ?: "Invalid route request.",
                     "INVALID_ARGUMENT"
                 )
+            } catch (access: DriveOwnership.AccessException) {
+                call.reject(
+                    access.message ?: "Native drive access was denied.",
+                    access.code
+                )
             } catch (error: Exception) {
                 Log.e(TAG, "Native route read failed.", error)
                 call.reject(
@@ -585,6 +655,7 @@ class DrivePlugin : Plugin() {
 
     @PluginMethod
     fun getDriveById(call: PluginCall) {
+        val userId = requiredUserId(call) ?: return
         val driveId = requiredDriveId(call) ?: return
 
         if (destroyed) {
@@ -594,6 +665,8 @@ class DrivePlugin : Plugin() {
 
         scope.launch {
             try {
+                requireOwnedDrive(driveId, userId)
+
                 val entity = withContext(Dispatchers.IO) {
                     DriveDatabase.getInstance(context)
                         .driveDao()
@@ -608,6 +681,7 @@ class DrivePlugin : Plugin() {
                     return@launch
                 }
 
+                requireOwnedDrive(driveId, userId)
                 call.resolve(entity.toJSObject())
             } catch (cancelled: CancellationException) {
                 call.reject(
@@ -615,6 +689,11 @@ class DrivePlugin : Plugin() {
                     "READ_INTERRUPTED"
                 )
                 throw cancelled
+            } catch (access: DriveOwnership.AccessException) {
+                call.reject(
+                    access.message ?: "Native drive access was denied.",
+                    access.code
+                )
             } catch (error: Exception) {
                 Log.e(TAG, "Drive lookup failed.", error)
                 call.reject(

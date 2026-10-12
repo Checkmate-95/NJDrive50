@@ -1,241 +1,492 @@
-// C:\Dev\NJDRIVE50\android\app\src\main\java\com\njdrive50\app\DrivePlugin.kt
 package com.njdrive50.app
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.getcapacitor.JSObject
-import com.getcapacitor.PermissionState
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
-import com.getcapacitor.PluginMethod
-import com.njdrive50.app.db.DriveDao
 import com.njdrive50.app.db.DriveDatabase
 import com.njdrive50.app.db.FinalizedDriveEntity
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 @CapacitorPlugin(
     name = "Drive",
     permissions = [
         Permission(
-            strings = [Manifest.permission.ACCESS_FINE_LOCATION],
+            strings = [
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ],
             alias = "location"
         )
     ]
 )
 class DrivePlugin : Plugin() {
 
+    companion object {
+        private const val TAG = "DrivePlugin"
+        private const val COMMAND_TIMEOUT_MS = 30_000L
+        private const val STOP_TIMEOUT_MS = 120_000L
+    }
+
     private val job = SupervisorJob()
-    private val scope = CoroutineScope(Dispatchers.IO + job)
+    private val scope = CoroutineScope(Dispatchers.Main.immediate + job)
 
+    private val pendingCalls = ConcurrentHashMap<String, PluginCall>()
 
-    // -----------------------------
-    // START DRIVE
-    // -----------------------------
+    @Volatile
+    private var destroyed = false
+
+    private fun hasLocationPermission(): Boolean {
+        val fineGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val coarseGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        return fineGranted || coarseGranted
+    }
+
+    private fun requiredDriveId(call: PluginCall): String? {
+        val driveId = call.getString("driveId")
+            ?.takeIf { it.isNotBlank() }
+
+        if (driveId == null) {
+            call.reject("driveId is required.", "INVALID_ARGUMENT")
+        }
+
+        return driveId
+    }
+
     @PluginMethod
     fun startDrive(call: PluginCall) {
-        val driveId = call.getString("driveId")
-        if (driveId.isNullOrBlank()) {
-            call.reject("driveId is required")
+        val driveId = requiredDriveId(call) ?: return
+
+        if (destroyed) {
+            call.reject("Drive plugin is unavailable.", "PLUGIN_UNAVAILABLE")
             return
         }
 
-        if (getPermissionState("location") != PermissionState.GRANTED) {
-            call.setKeepAlive(true)
-            requestPermissionForAlias("location", call, "locationPermsCallback")
+        // A coarse-only grant is usable. The UI may separately explain
+        // that precise location improves tracking quality.
+        if (!hasLocationPermission()) {
+            requestPermissionForAlias(
+                "location",
+                call,
+                "locationPermsCallback"
+            )
             return
         }
 
-        launchDriveService(call, driveId)
+        sendCommand(
+            call = call,
+            driveId = driveId,
+            action = DriveTrackingService.ACTION_START,
+            expectedState = DriveCommandBridge.State.ACTIVE
+        )
     }
 
     @PermissionCallback
     private fun locationPermsCallback(call: PluginCall) {
-        val driveId = call.getString("driveId")
-        if (driveId.isNullOrBlank()) {
-            call.reject("driveId is required")
+        val driveId = requiredDriveId(call) ?: return
+
+        if (!hasLocationPermission()) {
+            call.reject(
+                "Location permission was denied.",
+                "PERMISSION_DENIED"
+            )
             return
         }
 
-        if (getPermissionState("location") != PermissionState.GRANTED) {
-            call.reject("Location permission was denied")
-            return
-        }
-
-        launchDriveService(call, driveId)
+        sendCommand(
+            call = call,
+            driveId = driveId,
+            action = DriveTrackingService.ACTION_START,
+            expectedState = DriveCommandBridge.State.ACTIVE
+        )
     }
 
-    private fun launchDriveService(call: PluginCall, driveId: String) {
-        // ✅ Starting: must use startForegroundService
-        val intent = Intent(context, DriveTrackingService::class.java).apply {
-            action = DriveTrackingService.ACTION_START
-            putExtra(DriveTrackingService.EXTRA_DRIVE_ID, driveId)
-        }
-        ContextCompat.startForegroundService(context, intent)
-
-        val result = JSObject().apply {
-            put("driveId", driveId)
-            put("status", "ACTIVE")
-        }
-        call.resolve(result)
-    }
-
-    // -----------------------------
-    // PAUSE DRIVE
-    // -----------------------------
     @PluginMethod
     fun pauseDrive(call: PluginCall) {
-        val driveId = call.getString("driveId")
-        if (driveId.isNullOrBlank()) {
-            call.reject("driveId is required")
-            return
-        }
+        val driveId = requiredDriveId(call) ?: return
 
-        val intent = Intent(context, DriveTrackingService::class.java).apply {
-            action = DriveTrackingService.ACTION_PAUSE
-            putExtra(DriveTrackingService.EXTRA_DRIVE_ID, driveId)
-        }
-        context.startService(intent)
-
-        val result = JSObject().apply {
-            put("driveId", driveId)
-            put("status", "PAUSED")
-        }
-        call.resolve(result)
+        sendCommand(
+            call = call,
+            driveId = driveId,
+            action = DriveTrackingService.ACTION_PAUSE,
+            expectedState = DriveCommandBridge.State.PAUSED
+        )
     }
 
-    // -----------------------------
-    // RESUME DRIVE
-    // -----------------------------
     @PluginMethod
     fun resumeDrive(call: PluginCall) {
-        val driveId = call.getString("driveId")
-        if (driveId.isNullOrBlank()) {
-            call.reject("driveId is required")
+        val driveId = requiredDriveId(call) ?: return
+
+        if (!hasLocationPermission()) {
+            call.reject(
+                "Location permission is required to resume recording.",
+                "PERMISSION_DENIED"
+            )
             return
         }
 
-        val intent = Intent(context, DriveTrackingService::class.java).apply {
-            action = DriveTrackingService.ACTION_RESUME
-            putExtra(DriveTrackingService.EXTRA_DRIVE_ID, driveId)
-        }
-        context.startService(intent)
-
-        val result = JSObject().apply {
-            put("driveId", driveId)
-            put("status", "ACTIVE")
-        }
-        call.resolve(result)
+        sendCommand(
+            call = call,
+            driveId = driveId,
+            action = DriveTrackingService.ACTION_RESUME,
+            expectedState = DriveCommandBridge.State.ACTIVE
+        )
     }
 
-    // -----------------------------
-    // STOP DRIVE
-    // -----------------------------
     @PluginMethod
     fun stopDrive(call: PluginCall) {
-        val driveId = call.getString("driveId")
-        if (driveId.isNullOrBlank()) {
-            call.reject("driveId is required")
+        val driveId = requiredDriveId(call) ?: return
+
+        sendCommand(
+            call = call,
+            driveId = driveId,
+            action = DriveTrackingService.ACTION_STOP,
+            expectedState = DriveCommandBridge.State.FINALIZED
+        )
+    }
+
+    private fun sendCommand(
+        call: PluginCall,
+        driveId: String,
+        action: String,
+        expectedState: DriveCommandBridge.State
+    ) {
+        if (destroyed) {
+            call.reject("Drive plugin is unavailable.", "PLUGIN_UNAVAILABLE")
             return
         }
 
-        // ✅ Stopping: plain startService, not startForegroundService
-        val stopIntent = Intent(context, DriveTrackingService::class.java).apply {
-            action = DriveTrackingService.ACTION_STOP
-            putExtra(DriveTrackingService.EXTRA_DRIVE_ID, driveId)
-        }
-        context.startService(stopIntent)
-
         scope.launch {
-            val dao = DriveDatabase.getInstance(context).driveDao()
-            val entity = waitForFinalizedDrive(dao, driveId)
+            val request = DriveCommandBridge.createRequest()
+            pendingCalls[request.requestId] = call
 
-            if (entity == null) {
-                call.reject("Drive did not finalize within expected time for driveId=$driveId")
-                return@launch
-            }
+            var commandDispatched = false
 
-            call.resolve(entity.toJSObject())
-        }
-    }
-
-    // -----------------------------
-    // DELETE ALL LOCAL DATA (wipes drive_points, drive_sessions, finalized_drives)
-    // Rejects if a drive is currently ACTIVE, to avoid deleting rows out from
-    // under a running DriveTrackingService mid-recording.
-    // -----------------------------
-    @PluginMethod
-    fun deleteAllLocalData(call: PluginCall) {
-        scope.launch {
             try {
-                val dao = DriveDatabase.getInstance(context).driveDao()
+                val intent = Intent(
+                    context,
+                    DriveTrackingService::class.java
+                ).apply {
+                    this.action = action
 
-                val active = dao.getActiveSession()
-                if (active != null) {
-                    call.reject("Cannot delete data while a drive is actively recording.")
+                    putExtra(
+                        DriveTrackingService.EXTRA_DRIVE_ID,
+                        driveId
+                    )
+
+                    putExtra(
+                        DriveTrackingService.EXTRA_REQUEST_ID,
+                        request.requestId
+                    )
+
+                    if (action == DriveTrackingService.ACTION_START) {
+                        call.getString("userId")
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { userId ->
+                                putExtra(
+                                    DriveTrackingService.EXTRA_USER_ID,
+                                    userId
+                                )
+                            }
+                    }
+                }
+
+                val component = if (
+                    action == DriveTrackingService.ACTION_START
+                ) {
+                    ContextCompat.startForegroundService(context, intent)
+                } else {
+                    context.startService(intent)
+                }
+
+                if (component == null) {
+                    rejectPending(
+                        request.requestId,
+                        "Recording service could not be found.",
+                        "SERVICE_START_FAILED"
+                    )
                     return@launch
                 }
 
-                dao.deleteAllPoints()
-                dao.deleteAllSessions()
-                dao.deleteAllFinalizedDrives()
+                commandDispatched = true
 
-                val result = JSObject().apply {
-                    put("success", true)
+                val timeoutMs = if (
+                    action == DriveTrackingService.ACTION_STOP
+                ) {
+                    STOP_TIMEOUT_MS
+                } else {
+                    COMMAND_TIMEOUT_MS
                 }
-                call.resolve(result)
-            } catch (e: Exception) {
-                android.util.Log.e("DrivePlugin", "deleteAllLocalData failed", e)
-                call.reject("Failed to delete local drive data: ${e.message}")
+
+                val outcome = withTimeout(timeoutMs) {
+                    request.reply.await()
+                }
+
+                when (outcome) {
+                    is DriveCommandBridge.Outcome.Failed -> {
+                        rejectPending(
+                            request.requestId,
+                            outcome.message,
+                            outcome.code
+                        )
+                    }
+
+                    is DriveCommandBridge.Outcome.Completed -> {
+                        if (
+                            outcome.driveId != driveId ||
+                            outcome.state != expectedState
+                        ) {
+                            rejectPending(
+                                request.requestId,
+                                "Unexpected service reply. Check native drive state.",
+                                "COMMAND_OUTCOME_UNKNOWN"
+                            )
+                            return@launch
+                        }
+
+                        val result = if (
+                            expectedState ==
+                            DriveCommandBridge.State.FINALIZED
+                        ) {
+                            // The service has acknowledged finalization.
+                            // Read its stored result once; no polling loop.
+                            val entity = withContext(Dispatchers.IO) {
+                                DriveDatabase.getInstance(context)
+                                    .driveDao()
+                                    .getFinalizedDrive(driveId)
+                            }
+
+                            if (entity == null) {
+                                rejectPending(
+                                    request.requestId,
+                                    "Finalized drive could not be read. Check native state.",
+                                    "FINALIZED_RECORD_UNAVAILABLE"
+                                )
+                                return@launch
+                            }
+
+                            entity.toJSObject()
+                        } else {
+                            JSObject().apply {
+                                put("driveId", driveId)
+                                put("status", outcome.state.name)
+                            }
+                        }
+
+                        pendingCalls.remove(request.requestId)
+                            ?.resolve(result)
+                    }
+                }
+            } catch (timeout: TimeoutCancellationException) {
+                // A timeout cancels waiting, not the service command.
+                // React must reconcile native state instead of saving
+                // a separate JavaScript fallback drive.
+                rejectPending(
+                    request.requestId,
+                    "Service reply timed out. The command may still complete. Check native drive state.",
+                    "COMMAND_TIMEOUT"
+                )
+            } catch (cancelled: CancellationException) {
+                rejectPending(
+                    request.requestId,
+                    "Plugin interrupted. Check native drive state.",
+                    "COMMAND_OUTCOME_UNKNOWN"
+                )
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e(TAG, "Recording command failed.", error)
+
+                rejectPending(
+                    request.requestId,
+                    if (commandDispatched) {
+                        "Command outcome is uncertain. Check native drive state."
+                    } else {
+                        "Android could not dispatch the recording command."
+                    },
+                    if (commandDispatched) {
+                        "COMMAND_OUTCOME_UNKNOWN"
+                    } else {
+                        "SERVICE_START_FAILED"
+                    }
+                )
+            } finally {
+                DriveCommandBridge.abandon(request.requestId)
+                pendingCalls.remove(request.requestId)
             }
         }
     }
 
-    private suspend fun waitForFinalizedDrive(
-        dao: DriveDao,
-        driveId: String,
-        timeoutMs: Long = 5000L,
-        pollIntervalMs: Long = 150L
-    ): FinalizedDriveEntity? {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            val entity = dao.getFinalizedDrive(driveId)
-            if (entity != null) return entity
-            delay(pollIntervalMs)
-        }
-        return dao.getFinalizedDrive(driveId)
+    private fun rejectPending(
+        requestId: String,
+        message: String,
+        code: String
+    ) {
+        pendingCalls.remove(requestId)?.reject(message, code)
     }
 
-    // -----------------------------
-    // GET ONE FINALIZED DRIVE BY ID
-    // -----------------------------
     @PluginMethod
-    fun getDriveById(call: PluginCall) {
-        val driveId = call.getString("driveId")
-        if (driveId.isNullOrBlank()) {
-            call.reject("driveId is required")
+    fun getLiveStats(call: PluginCall) {
+        if (destroyed) {
+            call.reject(
+                "Drive plugin is unavailable.",
+                "PLUGIN_UNAVAILABLE"
+            )
             return
         }
 
         scope.launch {
-            val dao = DriveDatabase.getInstance(context).driveDao()
-            val entity = dao.getFinalizedDrive(driveId)
+            try {
+                val fields = DriveLiveReader.read(
+                    database = DriveDatabase.getInstance(context),
+                    runtimeStore = DriveRuntimeStore(context)
+                )
 
-            if (entity == null) {
-                call.reject("No finalized drive found for driveId=$driveId")
-                return@launch
+                val result = JSObject()
+
+                for ((key, value) in fields) {
+                    // Preserve unknown evidence as explicit JSON null.
+                    result.put(key, value ?: JSONObject.NULL)
+                }
+
+                call.resolve(result)
+            } catch (cancelled: CancellationException) {
+                call.reject(
+                    "Live drive read was interrupted.",
+                    "READ_INTERRUPTED"
+                )
+                throw cancelled
+            } catch (changing: DriveLiveReader.StateChangingException) {
+                call.reject(
+                    "Native drive state is changing. Refresh native state.",
+                    "LIVE_STATE_CHANGING"
+                )
+            } catch (error: Exception) {
+                Log.e(TAG, "Live drive read failed.", error)
+                call.reject(
+                    "Native drive state could not be read.",
+                    "READ_FAILED"
+                )
             }
+        }
+    }
 
-            call.resolve(entity.toJSObject())
+    @PluginMethod
+    fun getDriveById(call: PluginCall) {
+        val driveId = requiredDriveId(call) ?: return
+
+        if (destroyed) {
+            call.reject("Drive plugin is unavailable.", "PLUGIN_UNAVAILABLE")
+            return
+        }
+
+        scope.launch {
+            try {
+                val entity = withContext(Dispatchers.IO) {
+                    DriveDatabase.getInstance(context)
+                        .driveDao()
+                        .getFinalizedDrive(driveId)
+                }
+
+                if (entity == null) {
+                    call.reject(
+                        "No finalized drive was found.",
+                        "DRIVE_NOT_FOUND"
+                    )
+                    return@launch
+                }
+
+                call.resolve(entity.toJSObject())
+            } catch (cancelled: CancellationException) {
+                call.reject(
+                    "Drive lookup was interrupted.",
+                    "READ_INTERRUPTED"
+                )
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e(TAG, "Drive lookup failed.", error)
+                call.reject(
+                    "Finalized drive could not be read.",
+                    "READ_FAILED"
+                )
+            }
+        }
+    }
+
+    @PluginMethod
+    fun deleteAllLocalData(call: PluginCall) {
+        if (destroyed) {
+            call.reject("Drive plugin is unavailable.", "PLUGIN_UNAVAILABLE")
+            return
+        }
+
+        scope.launch {
+            try {
+                val deleted = withContext(Dispatchers.IO) {
+                    val dao = DriveDatabase.getInstance(context).driveDao()
+
+                    if (dao.getActiveSession() != null) {
+                        false
+                    } else {
+                        // Deletion serialization and runtime metadata
+                        // cleanup remain a separate pending change.
+                        dao.deleteAllPoints()
+                        dao.deleteAllSessions()
+                        dao.deleteAllFinalizedDrives()
+                        true
+                    }
+                }
+
+                if (!deleted) {
+                    call.reject(
+                        "Stop your unfinished drive before deleting data.",
+                        "DRIVE_STILL_ACTIVE"
+                    )
+                    return@launch
+                }
+
+                call.resolve(
+                    JSObject().apply {
+                        put("success", true)
+                    }
+                )
+            } catch (cancelled: CancellationException) {
+                call.reject(
+                    "Local data deletion was interrupted.",
+                    "DELETE_INTERRUPTED"
+                )
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e(TAG, "Local data deletion failed.", error)
+                call.reject(
+                    "Local drive data could not be deleted.",
+                    "DELETE_FAILED"
+                )
+            }
         }
     }
 
@@ -257,7 +508,19 @@ class DrivePlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
-        super.handleOnDestroy()
+        destroyed = true
+
+        for (requestId in pendingCalls.keys) {
+            rejectPending(
+                requestId,
+                "Plugin closed. Check native drive state.",
+                "COMMAND_OUTCOME_UNKNOWN"
+            )
+            DriveCommandBridge.abandon(requestId)
+        }
+
+        // Cancels plugin waits only. Native recording has its own scope.
         job.cancel()
+        super.handleOnDestroy()
     }
 }

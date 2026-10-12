@@ -1,13 +1,7 @@
-// C:\Dev\NJDRIVE50\android\app\src\main\java\com\njdrive50\app\DriveTrackingService.kt
 package com.njdrive50.app
 
-import com.njdrive50.app.db.DriveDao
-import com.njdrive50.app.db.DriveDatabase
-import com.njdrive50.app.db.DriveFinalizer
-import com.njdrive50.app.db.DrivePointEntity
-import com.njdrive50.app.db.DriveSessionEntity
-
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -17,9 +11,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.location.Location
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -30,12 +27,27 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import com.njdrive50.app.db.DriveDao
+import com.njdrive50.app.db.DriveDatabase
+import com.njdrive50.app.db.DriveDistanceTracker
+import com.njdrive50.app.db.DriveFinalizer
+import com.njdrive50.app.db.DrivePointEntity
+import com.njdrive50.app.db.DriveSessionEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class DriveTrackingService : Service() {
 
@@ -48,166 +60,1067 @@ class DriveTrackingService : Service() {
         const val ACTION_STOP = "STOP_DRIVE"
         const val ACTION_PAUSE = "PAUSE_DRIVE"
         const val ACTION_RESUME = "RESUME_DRIVE"
+
         const val EXTRA_DRIVE_ID = "driveId"
+        const val EXTRA_USER_ID = "userId"
+        const val EXTRA_REQUEST_ID = "requestId"
 
+        const val STALE_SESSION_THRESHOLD_MS =
+            DriveRecoveryRules.STALE_THRESHOLD_MS
+
+        private const val MAX_CONSECUTIVE_POINT_FAILURES = 5
+        private const val LOCATION_START_TIMEOUT_MS = 15_000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
         private const val WAKE_LOCK_TAG = "NJDrive50::DriveTrackingWakeLock"
-        private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L // 10 minutes, renewed on each location fix
+        private const val TAG = "DriveTrackingService"
 
-        // Threshold used to auto-finalize orphaned ACTIVE sessions found at next launch/restart.
-        const val STALE_SESSION_THRESHOLD_MS = 2 * 60 * 60 * 1000L // 2 hours
+        private const val ERROR_POINT_RETRY =
+            "A GPS point could not be saved. Retrying."
+        private const val ERROR_STATE_SAVE =
+            "Drive state could not be saved. Open NJDrive50."
+        private const val ERROR_LIVE_REFRESH =
+            "Recording continues. Live mileage needs a refresh."
     }
 
+    private sealed class Command {
+        data class Start(
+            val driveId: String,
+            val userId: String?
+        ) : Command()
+
+        data class Stop(
+            val driveId: String?,
+            val reason: String? = null
+        ) : Command()
+
+        data class Pause(val driveId: String) : Command()
+        data class Resume(val driveId: String) : Command()
+        data class Record(val point: DrivePointEntity) : Command()
+        data class Heartbeat(val driveId: String) : Command()
+        data class Tick(val driveId: String) : Command()
+
+        object Recover : Command()
+        object Idle : Command()
+    }
+
+    private data class QueuedCommand(
+        val command: Command,
+        val startId: Int,
+        val requestId: String?
+    )
+
+    private data class RecoverySnapshot(
+        val state: DriveRuntimeState?,
+        val decision: RecoveryDecision
+    )
+
+    private data class RebuiltProgress(
+        val tracker: DriveDistanceTracker,
+        val pointCount: Int,
+        val lastPointAtMs: Long?
+    )
+
+    private class ServiceCommandException(
+        val code: String,
+        message: String
+    ) : Exception(message)
+
     private val job = SupervisorJob()
-    private val scope = CoroutineScope(Dispatchers.IO + job)
+    private val scope = CoroutineScope(Dispatchers.Main.immediate + job)
+    private val commands = Channel<QueuedCommand>(Channel.UNLIMITED)
 
     private lateinit var dao: DriveDao
-
+    private lateinit var runtimeStore: DriveRuntimeStore
     private lateinit var fusedClient: FusedLocationProviderClient
-    private lateinit var locationCallback: LocationCallback
     private lateinit var locationRequest: LocationRequest
 
+    private var locationCallback: LocationCallback? = null
+    private var locationGeneration = 0L
+    private var heartbeatJob: Job? = null
+    private var liveTickJob: Job? = null
+    private var tickQueued = false
     private var wakeLock: PowerManager.WakeLock? = null
+
     private var activeDriveId: String? = null
-    private var isPaused: Boolean = false
+    private var runtimeState: DriveRuntimeState? = null
+    private var multipleSessionsHeld = false
+    private var isPaused = false
+    private var isStopping = false
+    private var isDestroying = false
+    private var recoveryBlocked = false
+    private var lastError: String? = null
+    private var lastErrorCode: String? = null
+    private var consecutivePointFailures = 0
+
+    // Last observed Room count. Invalidate before session mutations.
+    private var unfinishedSessionCount: Int? = null
+
+    // Evidence for this location subscription, not reconstructed from Room.
+    private var lastFixArrivalElapsedMs: Long? = null
+
+    private var distanceTracker = DriveDistanceTracker()
+    private var storedPointCount = 0
+    private var lastStoredPointAtMs: Long? = null
+    private var progressNeedsReload = false
+
+    private var latestStartId = 0
+    private var processingStartId = 0
+    private var inFlightRequestId: String? = null
+    private var lastHeartbeatAttemptElapsedMs: Long? = null
+
+    private var sessionStartedAtMs: Long? = null
+    private var sessionElapsedAtAnchorMs = 0L
+    private var sessionElapsedAnchorMs = 0L
+
+    private var activeClockAtAnchorMs = 0L
+    private var activeClockAnchorElapsedMs = 0L
+    private var activeClockRunning = false
 
     override fun onCreate() {
         super.onCreate()
-        dao = DriveDatabase.getInstance(applicationContext).driveDao()
-        createNotificationChannel()
 
-        fusedClient = LocationServices.getFusedLocationProviderClient(applicationContext)
+        dao = DriveDatabase.getInstance(applicationContext).driveDao()
+        runtimeStore = DriveRuntimeStore(applicationContext)
+        fusedClient = LocationServices.getFusedLocationProviderClient(
+            applicationContext
+        )
+
+        createNotificationChannel()
         setupLocationRequest()
-        setupLocationCallback()
+
+        scope.launch {
+            for (queued in commands) {
+                processingStartId = queued.startId
+                inFlightRequestId = queued.requestId
+
+                try {
+                    val outcome: DriveCommandBridge.Outcome? =
+                        when (val command = queued.command) {
+                            is Command.Start -> startDriveInternal(
+                                command.driveId,
+                                command.userId
+                            )
+
+                            is Command.Stop -> stopDriveInternal(
+                                command.driveId,
+                                command.reason
+                            )
+
+                            is Command.Pause ->
+                                pauseDriveInternal(command.driveId)
+
+                            is Command.Resume ->
+                                resumeDriveInternal(command.driveId)
+
+                            is Command.Record -> {
+                                recordPointInternal(command.point)
+                                null
+                            }
+
+                            is Command.Heartbeat -> {
+                                heartbeatInternal(command.driveId)
+                                null
+                            }
+
+                            is Command.Tick -> {
+                                tickInternal(command.driveId)
+                                null
+                            }
+
+                            Command.Recover -> {
+                                recoverSession()
+                                null
+                            }
+
+                            Command.Idle -> {
+                                if (
+                                    activeDriveId == null &&
+                                    !multipleSessionsHeld
+                                ) {
+                                    finishService()
+                                }
+                                null
+                            }
+                        }
+
+                    if (outcome != null) {
+                        DriveCommandBridge.complete(
+                            queued.requestId,
+                            outcome
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    DriveCommandBridge.fail(
+                        queued.requestId,
+                        "COMMAND_OUTCOME_UNKNOWN",
+                        "Service interrupted. Check native drive state."
+                    )
+                    throw cancelled
+                } catch (error: Exception) {
+                    val code = if (error is ServiceCommandException) {
+                        error.code
+                    } else {
+                        "COMMAND_OUTCOME_UNKNOWN"
+                    }
+
+                    val message = if (error is ServiceCommandException) {
+                        error.message ?: "Recording needs attention."
+                    } else {
+                        "Command did not complete normally. Check native drive state."
+                    }
+
+                    try {
+                        handleCommandFailure(queued.command, error)
+                    } finally {
+                        DriveCommandBridge.fail(
+                            queued.requestId,
+                            code,
+                            message
+                        )
+                    }
+                } finally {
+                    if (queued.command is Command.Tick) {
+                        tickQueued = false
+                    }
+                    if (inFlightRequestId == queued.requestId) {
+                        inFlightRequestId = null
+                    }
+                }
+            }
+        }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int
+    ): Int {
+        latestStartId = startId
+
         if (intent == null) {
-            // Service restarted by the system with no intent (e.g. after process death).
-            // startForeground() MUST be called within the OS timeout window or the
-            // process is killed with ForegroundServiceDidNotStartInTimeException —
-            // so promote immediately with a generic notification, then resolve which
-            // session (if any) to recover or finalize on the background coroutine.
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                buildForegroundNotification(activeDriveId ?: "recovering", paused = false),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-            )
-            scope.launch { recoverOrFinalizeStaleSession() }
+            if (!promoteToForeground()) {
+                stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
+
+            enqueue(Command.Recover, startId)
             return START_STICKY
         }
 
+        val requestId = intent.getStringExtra(EXTRA_REQUEST_ID)
+            ?.takeIf { it.isNotBlank() }
+        val driveId = intent.getStringExtra(EXTRA_DRIVE_ID)
+            ?.takeIf { it.isNotBlank() }
+
         when (intent.action) {
             ACTION_START -> {
-                val driveId = intent.getStringExtra(EXTRA_DRIVE_ID) ?: return START_NOT_STICKY
-                startDriveInternal(driveId)
+                if (!promoteToForeground()) {
+                    DriveCommandBridge.fail(
+                        requestId,
+                        "FOREGROUND_START_FAILED",
+                        "Android did not allow the recording service to start."
+                    )
+                    if (activeDriveId == null) stopSelfResult(startId)
+                    return START_NOT_STICKY
+                }
+
+                if (driveId == null) {
+                    DriveCommandBridge.fail(
+                        requestId,
+                        "INVALID_ARGUMENT",
+                        "driveId is required."
+                    )
+                    enqueue(Command.Idle, startId)
+                } else {
+                    enqueue(
+                        Command.Start(
+                            driveId,
+                            intent.getStringExtra(EXTRA_USER_ID)
+                                ?.takeIf { it.isNotBlank() }
+                        ),
+                        startId,
+                        requestId
+                    )
+                }
             }
 
             ACTION_STOP -> {
-                val driveId = intent.getStringExtra(EXTRA_DRIVE_ID) ?: activeDriveId
-                if (driveId != null) {
-                    stopDriveInternal(driveId)
+                if (requestId != null && driveId == null) {
+                    DriveCommandBridge.fail(
+                        requestId,
+                        "INVALID_ARGUMENT",
+                        "driveId is required."
+                    )
+                    enqueue(Command.Idle, startId)
                 } else {
-                    stopSelf()
+                    enqueue(Command.Stop(driveId), startId, requestId)
                 }
             }
 
             ACTION_PAUSE -> {
-                val driveId = intent.getStringExtra(EXTRA_DRIVE_ID) ?: activeDriveId
-                if (driveId != null) {
-                    pauseDriveInternal(driveId)
+                if (driveId == null) {
+                    DriveCommandBridge.fail(
+                        requestId,
+                        "INVALID_ARGUMENT",
+                        "driveId is required."
+                    )
+                    enqueue(Command.Idle, startId)
+                } else {
+                    enqueue(Command.Pause(driveId), startId, requestId)
                 }
             }
 
             ACTION_RESUME -> {
-                val driveId = intent.getStringExtra(EXTRA_DRIVE_ID) ?: activeDriveId
-                if (driveId != null) {
-                    resumeDriveInternal(driveId)
+                if (driveId == null) {
+                    DriveCommandBridge.fail(
+                        requestId,
+                        "INVALID_ARGUMENT",
+                        "driveId is required."
+                    )
+                    enqueue(Command.Idle, startId)
+                } else {
+                    enqueue(Command.Resume(driveId), startId, requestId)
                 }
+            }
+
+            else -> {
+                DriveCommandBridge.fail(
+                    requestId,
+                    "INVALID_ACTION",
+                    "Unknown recording command."
+                )
+                enqueue(Command.Idle, startId)
             }
         }
 
         return START_STICKY
     }
 
-    // -----------------------------------------------------------------
-    // Permission checks
-    // -----------------------------------------------------------------
+    private fun enqueue(
+        command: Command,
+        startId: Int = latestStartId,
+        requestId: String? = null
+    ) {
+        if (isDestroying) {
+            DriveCommandBridge.fail(
+                requestId,
+                "SERVICE_UNAVAILABLE",
+                "Recording service is shutting down."
+            )
+            return
+        }
+
+        if (
+            commands.trySend(
+                QueuedCommand(command, startId, requestId)
+            ).isFailure
+        ) {
+            Log.e(TAG, "Could not queue service command.")
+            DriveCommandBridge.fail(
+                requestId,
+                "SERVICE_UNAVAILABLE",
+                "Recording command could not be queued."
+            )
+        }
+    }
+
+    private fun completed(
+        driveId: String?,
+        state: DriveCommandBridge.State
+    ): DriveCommandBridge.Outcome =
+        DriveCommandBridge.Outcome.Completed(driveId, state)
+
+    private fun failed(
+        code: String,
+        message: String
+    ): DriveCommandBridge.Outcome =
+        DriveCommandBridge.Outcome.Failed(code, message)
+
+    private fun setLiveError(code: String, message: String) {
+        lastErrorCode = code
+        lastError = message
+    }
+
+    private fun clearLiveError() {
+        lastErrorCode = null
+        lastError = null
+    }
+
+    /**
+     * Called by the command consumer. Publish only observed counts.
+     * A failed query leaves the count unknown.
+     */
+    private suspend fun readUnfinishedSessions(): List<DriveSessionEntity> {
+        unfinishedSessionCount = null
+        val sessions = withContext(Dispatchers.IO) {
+            dao.getActiveSessions()
+        }
+        unfinishedSessionCount = sessions.size
+        return sessions
+    }
 
     private fun hasLocationPermission(): Boolean {
-        val fineGranted = ContextCompat.checkSelfPermission(
+        val fine = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.ACCESS_FINE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
 
-        val coarseGranted = ContextCompat.checkSelfPermission(
+        val coarse = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.ACCESS_COARSE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
 
-        return fineGranted || coarseGranted
+        return fine || coarse
     }
 
-    // -----------------------------------------------------------------
-    // Start / Stop / Pause / Resume
-    // -----------------------------------------------------------------
-
-    private fun startDriveInternal(driveId: String) {
-        val permissionGranted = hasLocationPermission()
-        activeDriveId = driveId
-        isPaused = false
-
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            buildForegroundNotification(driveId, paused = false),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+    private suspend fun handleCommandFailure(
+        command: Command,
+        error: Exception
+    ) {
+        Log.e(
+            TAG,
+            "Service command failed: ${command.javaClass.simpleName}",
+            error
         )
 
-        acquireWakeLock()
+        isStopping = false
+        val driveId = activeDriveId
+        val liveCode = when (
+            (error as? ServiceCommandException)?.code
+        ) {
+            "PERMISSION_DENIED" -> LiveErrorCodes.PERMISSION_MISSING
+            "LOCATION_START_FAILED",
+            "LOCATION_START_TIMEOUT" -> LiveErrorCodes.NO_LOCATION_UPDATES
+            else -> LiveErrorCodes.OTHER
+        }
 
-        // Session row must exist BEFORE any location fix can be written, since
-        // DrivePointEntity is looked up by driveId during finalization. Insert
-        // synchronously within this coroutine, then only start GPS updates once
-        // that completes — eliminates the race where a fast GPS fix could try to
-        // write a point before its parent session row exists.
-        scope.launch {
-            val existing = dao.getSession(driveId)
-            if (existing == null) {
-                val now = System.currentTimeMillis()
-                val session = DriveSessionEntity(
-                    driveId = driveId,
-                    startedAtMs = now,
-                    endedAtMs = null,
-                    status = "ACTIVE",
-                    startLatitude = null,
-                    startLongitude = null,
-                    locationPermissionGranted = permissionGranted,
-                    createdAtMs = now,
-                    updatedAtMs = now
+        if (driveId != null) {
+            try {
+                pauseDriveInternal(driveId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (pauseError: Exception) {
+                Log.e(TAG, "Pause after command failure failed.", pauseError)
+                holdForRecovery(
+                    "Recording needs attention. Open NJDrive50.",
+                    liveCode
                 )
-                dao.insertSession(session)
             }
 
-            if (permissionGranted) {
-                startLocationUpdates()
-            } else {
-                // No permission at start — nothing will ever be recorded.
-                // Session remains ACTIVE until explicitly stopped or recovered as stale;
-                // it will finalize as INCOMPLETE since it will have zero points.
+            // Keep a more specific pause-persistence failure visible.
+            if (lastErrorCode != LiveErrorCodes.STATE_SAVE_FAILED) {
+                setLiveError(
+                    liveCode,
+                    if (liveCode == LiveErrorCodes.PERMISSION_MISSING) {
+                        "Location permission is missing."
+                    } else {
+                        "Recording needs attention. Open NJDrive50."
+                    }
+                )
             }
+            updateNotification()
+            return
+        }
+
+        try {
+            val unfinished = readUnfinishedSessions()
+
+            if (unfinished.isEmpty()) {
+                finishService()
+            } else {
+                if (unfinished.size == 1) {
+                    bindSession(unfinished.single())
+                } else {
+                    multipleSessionsHeld = true
+                }
+
+                if (promoteToForeground()) {
+                    holdForRecovery(
+                        "Unfinished recording needs attention. Use Stop."
+                    )
+                } else {
+                    finishService()
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (recoveryError: Exception) {
+            Log.e(TAG, "Could not inspect unfinished sessions.", recoveryError)
+            finishService()
         }
     }
 
-    private fun stopDriveInternal(driveId: String) {
+    private suspend fun startDriveInternal(
+        driveId: String,
+        userId: String?
+    ): DriveCommandBridge.Outcome {
+        val currentId = activeDriveId
+
+        if (currentId != null) {
+            if (currentId != driveId) {
+                return failed(
+                    "ANOTHER_DRIVE_ACTIVE",
+                    "Another drive is already active."
+                )
+            }
+
+            val owner = runtimeState?.ownerUserId
+            if (owner != null && owner != userId) {
+                return failed(
+                    "OWNER_MISMATCH",
+                    "This drive belongs to a different or unavailable account."
+                )
+            }
+
+            if (recoveryBlocked) {
+                return failed(
+                    "RECOVERY_REQUIRED",
+                    "This unfinished drive needs attention."
+                )
+            }
+
+            if (isPaused) {
+                return failed("DRIVE_PAUSED", "This drive is paused. Use Resume.")
+            }
+
+            if (locationCallback == null) {
+                return failed(
+                    "LOCATION_NOT_RUNNING",
+                    "Location recording is not running."
+                )
+            }
+
+            return completed(driveId, DriveCommandBridge.State.ACTIVE)
+        }
+
+        reconcileRuntimeRecords()
+
+        val others = readUnfinishedSessions()
+            .filter { it.driveId != driveId }
+
+        var anotherUnfinishedSession = false
+        for (other in others) {
+            val snapshot = recoverySnapshotFor(other)
+
+            if (snapshot.decision == RecoveryDecision.FINALIZE) {
+                finalizeSession(other.driveId)
+            } else {
+                anotherUnfinishedSession = true
+            }
+        }
+
+        if (anotherUnfinishedSession) {
+            val unfinished = readUnfinishedSessions()
+
+            if (unfinished.size == 1) {
+                val existing = unfinished.single()
+                val snapshot = recoverySnapshotFor(existing)
+
+                bindSession(existing)
+                runtimeState = snapshot.state
+                initializeActiveClock()
+                rebuildProgress()
+            } else if (unfinished.isNotEmpty()) {
+                multipleSessionsHeld = true
+            } else {
+                finishService()
+                return failed(
+                    "RECOVERY_REQUIRED",
+                    "Drive state changed. Check native state before starting."
+                )
+            }
+
+            holdForRecovery(
+                "An unfinished drive must be resolved first. Use Stop."
+            )
+            return failed(
+                "ANOTHER_DRIVE_ACTIVE",
+                "An unfinished drive must be resolved before starting a new one."
+            )
+        }
+
+        val permissionGranted = hasLocationPermission()
+        if (!permissionGranted) {
+            finishService()
+            return failed(
+                "PERMISSION_DENIED",
+                "Location permission is required to start recording."
+            )
+        }
+
+        unfinishedSessionCount = null
+
+        val loaded = withContext(Dispatchers.IO) {
+            val existing = dao.getSession(driveId)
+
+            if (existing != null) {
+                existing to false
+            } else {
+                val now = System.currentTimeMillis()
+                dao.insertSession(
+                    DriveSessionEntity(
+                        driveId = driveId,
+                        startedAtMs = now,
+                        endedAtMs = null,
+                        status = "ACTIVE",
+                        startLatitude = null,
+                        startLongitude = null,
+                        locationPermissionGranted = permissionGranted,
+                        createdAtMs = now,
+                        updatedAtMs = now
+                    )
+                )
+
+                checkNotNull(dao.getSession(driveId)) {
+                    "Drive session could not be created."
+                } to true
+            }
+        }
+
+        val session = loaded.first
+        val createdHere = loaded.second
+
+        if (session.status != "ACTIVE") {
+            finishService()
+            return failed("DRIVE_ALREADY_ENDED", "This drive has already ended.")
+        }
+
+        bindSession(session)
+        readUnfinishedSessions()
+        rebuildProgress()
+
+        val read = withContext(Dispatchers.IO) {
+            runtimeStore.readSafely(driveId)
+        }
+
+        when (read) {
+            DriveRuntimeRead.Missing -> {
+                if (!createdHere) {
+                    holdForRecovery(
+                        "Saved pause information is missing. Use Stop."
+                    )
+                    return failed(
+                        "RECOVERY_REQUIRED",
+                        "Saved pause information is missing."
+                    )
+                }
+
+                val state = DriveRuntimeState(
+                    driveId = driveId,
+                    startedAtMs = session.startedAtMs,
+                    lastHeartbeatAtMs = maxOf(
+                        System.currentTimeMillis(),
+                        session.startedAtMs
+                    ),
+                    ownerUserId = userId
+                )
+
+                runtimeState = state
+
+                if (!saveRuntime(state)) {
+                    holdForRecovery(
+                        ERROR_STATE_SAVE,
+                        LiveErrorCodes.STATE_SAVE_FAILED
+                    )
+                    return failed(
+                        "RUNTIME_SAVE_FAILED",
+                        "Start was not completed because drive state could not be saved."
+                    )
+                }
+            }
+
+            is DriveRuntimeRead.Valid -> {
+                if (!acceptRuntimeState(session, read.state)) {
+                    return failed(
+                        "RECOVERY_REQUIRED",
+                        "Stored timing needs attention."
+                    )
+                }
+
+                val owner = read.state.ownerUserId
+                if (owner != null && owner != userId) {
+                    holdForRecovery(
+                        "Drive belongs to a different or unavailable account."
+                    )
+                    return failed(
+                        "OWNER_MISMATCH",
+                        "This drive belongs to a different or unavailable account."
+                    )
+                }
+            }
+
+            is DriveRuntimeRead.Corrupt -> {
+                holdForRecovery("Saved pause information is invalid. Use Stop.")
+                return failed(
+                    "RECOVERY_REQUIRED",
+                    "Saved pause information is invalid."
+                )
+            }
+
+            is DriveRuntimeRead.Unavailable -> {
+                holdForRecovery(
+                    "Saved pause information could not be read. Use Stop."
+                )
+                return failed(
+                    "RUNTIME_UNAVAILABLE",
+                    "Saved pause information could not be read."
+                )
+            }
+        }
+
+        initializeActiveClock()
+
+        if (sessionElapsedMs() >= DriveRecoveryRules.MAX_DURATION_MS) {
+            stopDriveInternal(driveId, "Native 24-hour session limit reached.")
+            return failed(
+                "DURATION_LIMIT_REACHED",
+                "This drive reached the maximum session duration."
+            )
+        }
+
+        isPaused = runtimeState?.isPaused == true
+        startHeartbeatLoop()
+        startLiveTickLoop()
+
+        if (isPaused) {
+            updateNotification()
+            return failed("DRIVE_PAUSED", "This drive is paused. Use Resume.")
+        }
+
+        acquireWakeLock()
+        startLocationUpdates()
+        startActiveClock()
+        updateNotification()
+
+        return completed(driveId, DriveCommandBridge.State.ACTIVE)
+    }
+
+    private fun bindSession(session: DriveSessionEntity) {
+        stopLiveTickLoop()
+        activeDriveId = session.driveId
+        sessionStartedAtMs = session.startedAtMs
+        runtimeState = null
+        multipleSessionsHeld = false
+        isPaused = true
+        isStopping = false
+        recoveryBlocked = false
+        clearLiveError()
+        consecutivePointFailures = 0
+        lastHeartbeatAttemptElapsedMs = null
+        lastFixArrivalElapsedMs = null
+
+        distanceTracker = DriveDistanceTracker()
+        storedPointCount = 0
+        lastStoredPointAtMs = null
+        progressNeedsReload = true
+
+        activeClockAtAnchorMs = 0L
+        activeClockAnchorElapsedMs = SystemClock.elapsedRealtime()
+        activeClockRunning = false
+
+        initializeElapsedClock(session)
+        publishLiveStats()
+    }
+
+    private suspend fun rebuildProgress() {
+        val driveId = activeDriveId ?: return
+
+        val rebuilt = withContext(Dispatchers.IO) {
+            val points = dao.getPointsForDrive(driveId)
+            val tracker = DriveDistanceTracker()
+
+            for (point in points) {
+                check(
+                    tracker.addPoint(point) ==
+                        DriveDistanceTracker.AddResult.APPLIED
+                ) {
+                    "Stored drive points were not in the expected DAO order."
+                }
+            }
+
+            RebuiltProgress(
+                tracker = tracker,
+                pointCount = points.size,
+                lastPointAtMs = points.lastOrNull()?.timestampMs
+            )
+        }
+
+        distanceTracker = rebuilt.tracker
+        storedPointCount = rebuilt.pointCount
+        lastStoredPointAtMs = rebuilt.lastPointAtMs
+        progressNeedsReload = false
+
+        if (lastErrorCode == LiveErrorCodes.LIVE_REFRESH_FAILED) {
+            clearLiveError()
+        }
+
+        publishLiveStats()
+    }
+
+    private suspend fun recordPointInternal(point: DrivePointEntity) {
+        if (activeDriveId != point.driveId || isStopping) return
+
+        try {
+            withContext(Dispatchers.IO) {
+                dao.insertPoint(point)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            consecutivePointFailures++
+            Log.e(
+                TAG,
+                "Point write failed ($consecutivePointFailures).",
+                error
+            )
+
+            if (consecutivePointFailures >= MAX_CONSECUTIVE_POINT_FAILURES) {
+                pauseDriveInternal(point.driveId)
+
+                if (lastErrorCode != LiveErrorCodes.STATE_SAVE_FAILED) {
+                    setLiveError(
+                        LiveErrorCodes.POINT_WRITE_FAILING,
+                        "Recording paused: GPS points could not be saved."
+                    )
+                }
+            } else {
+                setLiveError(
+                    LiveErrorCodes.POINT_WRITE_FAILING,
+                    ERROR_POINT_RETRY
+                )
+            }
+
+            updateNotification()
+            return
+        }
+
+        // Count and measure only successfully persisted points.
+        consecutivePointFailures = 0
+        storedPointCount++
+
+        lastStoredPointAtMs = maxOf(
+            lastStoredPointAtMs ?: point.timestampMs,
+            point.timestampMs
+        )
+
+        if (
+            lastErrorCode == LiveErrorCodes.POINT_WRITE_FAILING &&
+            lastError == ERROR_POINT_RETRY
+        ) {
+            clearLiveError()
+            updateNotification()
+        }
+
+        if (!progressNeedsReload && !distanceTracker.needsRebuild) {
+            when (distanceTracker.addPoint(point)) {
+                DriveDistanceTracker.AddResult.APPLIED -> Unit
+
+                DriveDistanceTracker.AddResult.OUT_OF_ORDER -> {
+                    // The point is already in Room. Replay DAO order.
+                    progressNeedsReload = true
+                }
+
+                DriveDistanceTracker.AddResult.WRONG_DRIVE -> {
+                    progressNeedsReload = true
+                    Log.e(TAG, "Live tracker rejected a drive binding.")
+                }
+            }
+        }
+
+        if (progressNeedsReload || distanceTracker.needsRebuild) {
+            try {
+                rebuildProgress()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // A failed display rebuild must not stop recording.
+                // The next persisted point retries the rebuild.
+                progressNeedsReload = true
+                Log.e(TAG, "Live distance rebuild failed.", error)
+                setLiveError(
+                    LiveErrorCodes.LIVE_REFRESH_FAILED,
+                    ERROR_LIVE_REFRESH
+                )
+                updateNotification()
+            }
+        }
+
+        publishLiveStats()
+    }
+
+    private suspend fun pauseDriveInternal(
+        driveId: String
+    ): DriveCommandBridge.Outcome {
+        if (activeDriveId == null) {
+            if (!multipleSessionsHeld) finishService()
+            return failed("NO_ACTIVE_DRIVE", "There is no bound drive to pause.")
+        }
+
+        if (activeDriveId != driveId) {
+            return failed(
+                "DRIVE_ID_MISMATCH",
+                "The requested drive is not the current drive."
+            )
+        }
+
+        if (isStopping) {
+            return failed("DRIVE_STOPPING", "This drive is being finalized.")
+        }
+
+        freezeActiveClock()
+        isPaused = true
         stopLocationUpdates()
+        releaseWakeLock()
 
-        scope.launch {
+        val previous = runtimeState
+        if (previous == null) {
+            holdForRecovery("Pause information is unavailable. Use Stop.")
+            return failed(
+                "RECOVERY_REQUIRED",
+                "Pause information is unavailable."
+            )
+        }
+
+        val now = runtimeNowMs()
+        val next = previous.copy(
+            pausedAtMs = previous.pausedAtMs ?: now,
+            lastHeartbeatAtMs = now
+        )
+
+        runtimeState = next
+        val saved = saveRuntime(next)
+        recoveryBlocked = !saved
+
+        startHeartbeatLoop()
+        startLiveTickLoop()
+        updateNotification()
+
+        if (!saved) {
+            return failed(
+                "RUNTIME_SAVE_FAILED",
+                "GPS is paused, but pause state could not be saved."
+            )
+        }
+
+        return completed(driveId, DriveCommandBridge.State.PAUSED)
+    }
+
+    private suspend fun resumeDriveInternal(
+        driveId: String
+    ): DriveCommandBridge.Outcome {
+        if (activeDriveId == null) {
+            if (!multipleSessionsHeld) finishService()
+            return failed("NO_ACTIVE_DRIVE", "There is no bound drive to resume.")
+        }
+
+        if (activeDriveId != driveId) {
+            return failed(
+                "DRIVE_ID_MISMATCH",
+                "The requested drive is not the current drive."
+            )
+        }
+
+        if (isStopping) {
+            return failed("DRIVE_STOPPING", "This drive is being finalized.")
+        }
+
+        val previous = runtimeState
+        if (previous == null) {
+            holdForRecovery("Pause information is unavailable. Use Stop.")
+            return failed(
+                "RECOVERY_REQUIRED",
+                "Pause information is unavailable."
+            )
+        }
+
+        if (!isPaused) {
+            if (recoveryBlocked || locationCallback == null) {
+                return failed(
+                    "RECOVERY_REQUIRED",
+                    "Recording state needs attention."
+                )
+            }
+            return completed(driveId, DriveCommandBridge.State.ACTIVE)
+        }
+
+        val pausedAt = previous.pausedAtMs
+        if (pausedAt == null) {
+            setLiveError(
+                LiveErrorCodes.RECOVERY_REQUIRED,
+                "Saved state needs attention. Use Stop."
+            )
+            updateNotification()
+            return failed("RECOVERY_REQUIRED", "Saved state needs attention.")
+        }
+
+        if (!hasLocationPermission()) {
+            setLiveError(
+                LiveErrorCodes.PERMISSION_MISSING,
+                "Location permission is missing."
+            )
+            updateNotification()
+            return failed(
+                "PERMISSION_DENIED",
+                "Location permission is required to resume recording."
+            )
+        }
+
+        if (sessionElapsedMs() >= DriveRecoveryRules.MAX_DURATION_MS) {
+            stopDriveInternal(driveId, "Native 24-hour session limit reached.")
+            return failed(
+                "DURATION_LIMIT_REACHED",
+                "This drive reached the maximum session duration."
+            )
+        }
+
+        val now = runtimeNowMs()
+        val next = previous.copy(
+            pausedAtMs = null,
+            completedPauses = previous.completedPauses +
+                DrivePauseInterval(pausedAt, now),
+            lastHeartbeatAtMs = now
+        )
+
+        if (!saveRuntime(next)) {
+            recoveryBlocked = true
+            updateNotification()
+            return failed(
+                "RUNTIME_SAVE_FAILED",
+                "Resume was not completed because pause state could not be saved."
+            )
+        }
+
+        runtimeState = next
+        recoveryBlocked = false
+        clearLiveError()
+        isPaused = false
+        consecutivePointFailures = 0
+
+        startHeartbeatLoop()
+        startLiveTickLoop()
+        acquireWakeLock()
+        startLocationUpdates()
+        startActiveClock()
+        updateNotification()
+
+        return completed(driveId, DriveCommandBridge.State.ACTIVE)
+    }
+
+    private suspend fun finalizeSession(driveId: String) {
+        unfinishedSessionCount = null
+
+        withContext(Dispatchers.IO) {
             val session = dao.getSession(driveId)
-            if (session != null && session.status == "ACTIVE") {
-                val finalized = DriveFinalizer.finalizeDrive(applicationContext, dao, session)
-                dao.insertFinalizedDrive(finalized)
 
+            if (session != null && session.status == "ACTIVE") {
+                val finalized = dao.getFinalizedDrive(driveId)
+                    ?: DriveFinalizer.finalizeDrive(
+                        applicationContext,
+                        dao,
+                        session
+                    )
+
+                dao.insertFinalizedDrive(finalized)
                 dao.updateSession(
                     session.copy(
                         status = "FINALIZED",
@@ -217,237 +1130,756 @@ class DriveTrackingService : Service() {
                 )
             }
 
-            activeDriveId = null
-            isPaused = false
-            releaseWakeLock()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            checkNotNull(dao.getFinalizedDrive(driveId)) {
+                "A finalized drive record was not available."
+            }
+        }
+
+        // Existing cleanup behavior. Ownership preservation must be
+        // addressed before importing native-finalized drives by account.
+        try {
+            withContext(Dispatchers.IO) {
+                runtimeStore.delete(driveId)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.e(TAG, "Finalized metadata cleanup failed.", error)
         }
     }
 
-    /**
-     * Pauses GPS recording without ending the drive session or stopping the
-     * foreground service. The gap this creates in DrivePointEntity rows is
-     * exactly what DriveFinalizer's >60s segment-splitting logic relies on
-     * to exclude paused time from duration/day-night/distance calculations.
-     */
-    private fun pauseDriveInternal(driveId: String) {
-        if (activeDriveId != driveId) {
-            android.util.Log.w("DriveTrackingService", "pauseDriveInternal: driveId mismatch")
-            return
+    private suspend fun stopDriveInternal(
+        requestedDriveId: String?,
+        reason: String? = null
+    ): DriveCommandBridge.Outcome {
+        if (reason != null) Log.w(TAG, reason)
+
+        val currentId = activeDriveId
+
+        if (
+            requestedDriveId != null &&
+            currentId != null &&
+            requestedDriveId != currentId
+        ) {
+            return failed(
+                "DRIVE_ID_MISMATCH",
+                "The requested drive is not the current drive."
+            )
         }
 
-        isPaused = true
+        if (requestedDriveId != null) {
+            val found = withContext(Dispatchers.IO) {
+                val session = dao.getSession(requestedDriveId)
+                dao.getFinalizedDrive(requestedDriveId) != null ||
+                    session?.status == "ACTIVE"
+            }
+
+            if (!found) {
+                if (activeDriveId == null && !multipleSessionsHeld) {
+                    finishService()
+                }
+                return failed(
+                    "DRIVE_NOT_FOUND",
+                    "No unfinished or finalized record exists for this drive."
+                )
+            }
+        }
+
+        val targets = when {
+            requestedDriveId != null -> listOf(requestedDriveId)
+            currentId != null -> listOf(currentId)
+            else -> readUnfinishedSessions().map { it.driveId }
+        }
+
+        freezeActiveClock()
+        isStopping = true
+        publishLiveStats()
         stopLocationUpdates()
         releaseWakeLock()
-        updateNotification(driveId, paused = true)
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        stopLiveTickLoop()
+
+        for (driveId in targets) {
+            finalizeSession(driveId)
+        }
+
+        val remaining = readUnfinishedSessions()
+
+        if (remaining.isEmpty()) {
+            finishService()
+        } else {
+            activeDriveId = null
+            runtimeState = null
+            isStopping = false
+
+            if (remaining.size == 1) {
+                val session = remaining.single()
+                val snapshot = recoverySnapshotFor(session)
+
+                bindSession(session)
+                runtimeState = snapshot.state
+                initializeActiveClock()
+                rebuildProgress()
+            } else {
+                multipleSessionsHeld = true
+            }
+
+            holdForRecovery("Another unfinished drive remains. Use Stop.")
+        }
+
+        val completedId = requestedDriveId ?: currentId
+        return if (completedId != null) {
+            completed(completedId, DriveCommandBridge.State.FINALIZED)
+        } else {
+            completed(null, DriveCommandBridge.State.NONE)
+        }
     }
 
-    /**
-     * Resumes GPS recording for an already-active (paused) drive. Does not
-     * touch the session row — DriveFinalizer only cares about the gap in
-     * points, not an explicit paused/resumed status field.
-     */
-    private fun resumeDriveInternal(driveId: String) {
-        if (activeDriveId != driveId) {
-            android.util.Log.w("DriveTrackingService", "resumeDriveInternal: driveId mismatch")
+    private suspend fun recoverySnapshotFor(
+        session: DriveSessionEntity
+    ): RecoverySnapshot {
+        val evidence = withContext(Dispatchers.IO) {
+            runtimeStore.readSafely(session.driveId) to
+                dao.getLastPointTimestamp(session.driveId)
+        }
+
+        val state = (evidence.first as? DriveRuntimeRead.Valid)?.state
+            ?.takeIf { it.startedAtMs == session.startedAtMs }
+
+        return RecoverySnapshot(
+            state,
+            DriveRecoveryRules.decide(
+                nowMs = System.currentTimeMillis(),
+                startedAtMs = session.startedAtMs,
+                sessionUpdatedAtMs = session.updatedAtMs,
+                heartbeatAtMs = state?.lastHeartbeatAtMs,
+                lastPointAtMs = evidence.second,
+                isPaused = state?.isPaused == true,
+                runtimeIsValid = state != null
+            )
+        )
+    }
+
+    private suspend fun recoverSession() {
+        if (activeDriveId != null) return
+
+        reconcileRuntimeRecords()
+
+        val sessions = readUnfinishedSessions()
+        val remaining =
+            mutableListOf<Pair<DriveSessionEntity, RecoverySnapshot>>()
+        var finalizedAny = false
+
+        for (session in sessions) {
+            val snapshot = recoverySnapshotFor(session)
+
+            if (snapshot.decision == RecoveryDecision.FINALIZE) {
+                finalizeSession(session.driveId)
+                finalizedAny = true
+            } else {
+                remaining.add(session to snapshot)
+            }
+        }
+
+        if (finalizedAny) {
+            readUnfinishedSessions()
+        }
+
+        if (remaining.isEmpty()) {
+            finishService()
             return
         }
 
-        if (!hasLocationPermission()) {
-            android.util.Log.w("DriveTrackingService", "resumeDriveInternal: permission missing")
+        if (remaining.size > 1) {
+            multipleSessionsHeld = true
+            holdForRecovery(
+                "Multiple unfinished drives. Use Stop All Unfinished."
+            )
             return
         }
 
-        isPaused = false
-        acquireWakeLock()
-        startLocationUpdates()
-        updateNotification(driveId, paused = false)
-    }
+        val (session, snapshot) = remaining.single()
+        bindSession(session)
+        runtimeState = snapshot.state
+        initializeActiveClock()
+        rebuildProgress()
 
-    /**
-     * Force-closes an ACTIVE session without waiting for a clean stop —
-     * used for permission-revoked-mid-drive, battery-saver kill detection,
-     * or any failure path where recording can no longer continue safely.
-     */
-    private fun stopAsIncomplete(reason: String) {
-        android.util.Log.w("DriveTrackingService", "Stopping as INCOMPLETE: $reason")
-        stopLocationUpdates()
+        when (snapshot.decision) {
+            RecoveryDecision.FINALIZE ->
+                stopDriveInternal(session.driveId)
 
-        val driveId = activeDriveId
-        scope.launch {
-            if (driveId != null) {
-                val session = dao.getSession(driveId)
-                if (session != null && session.status == "ACTIVE") {
-                    val finalized = DriveFinalizer.finalizeDrive(applicationContext, dao, session)
-                    dao.insertFinalizedDrive(finalized)
+            RecoveryDecision.HOLD_CLOCK ->
+                holdForRecovery(
+                    "Phone time changed. Drive needs attention.",
+                    LiveErrorCodes.CLOCK_CHANGED
+                )
 
-                    dao.updateSession(
-                        session.copy(
-                            status = "FINALIZED",
-                            endedAtMs = finalized.endedAtMs,
-                            updatedAtMs = System.currentTimeMillis()
-                        )
+            RecoveryDecision.HOLD_RUNTIME ->
+                holdForRecovery(
+                    "Saved pause information could not be read. Use Stop."
+                )
+
+            RecoveryDecision.KEEP_PAUSED -> {
+                isPaused = true
+                recoveryBlocked = false
+                startHeartbeatLoop()
+                startLiveTickLoop()
+                updateNotification()
+            }
+
+            RecoveryDecision.PAUSE_FOR_CONFIRMATION -> {
+                pauseDriveInternal(session.driveId)
+
+                if (lastErrorCode != LiveErrorCodes.STATE_SAVE_FAILED) {
+                    setLiveError(
+                        LiveErrorCodes.RECOVERY_REQUIRED,
+                        "Recording was interrupted. Open NJDrive50 to resume or stop."
                     )
                 }
+                updateNotification()
             }
 
-            activeDriveId = null
-            isPaused = false
-            releaseWakeLock()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            RecoveryDecision.RESUME -> {
+                if (!hasLocationPermission()) {
+                    pauseDriveInternal(session.driveId)
+
+                    if (lastErrorCode != LiveErrorCodes.STATE_SAVE_FAILED) {
+                        setLiveError(
+                            LiveErrorCodes.PERMISSION_MISSING,
+                            "Location permission is missing."
+                        )
+                    }
+                    updateNotification()
+                    return
+                }
+
+                isPaused = false
+                recoveryBlocked = false
+                startHeartbeatLoop()
+                startLiveTickLoop()
+                acquireWakeLock()
+                startLocationUpdates()
+                startActiveClock()
+                updateNotification()
+            }
         }
     }
 
-    /**
-     * Called when the service restarts with no intent (system-restarted after death,
-     * or after reboot if you wire a BOOT_COMPLETED receiver later).
-     * Recovers a genuinely-recent ACTIVE session, or force-finalizes a stale one
-     * as INCOMPLETE rather than leaving it stuck forever.
-     */
-    private suspend fun recoverOrFinalizeStaleSession() {
-        val session = dao.getActiveSession() ?: run {
-            // Nothing to recover — the generic notification posted in onStartCommand
-            // has no active drive behind it, so shut down cleanly.
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+    private fun acceptRuntimeState(
+        session: DriveSessionEntity,
+        state: DriveRuntimeState
+    ): Boolean {
+        if (state.startedAtMs != session.startedAtMs) {
+            holdForRecovery("Stored timing does not match this drive. Use Stop.")
+            return false
+        }
+
+        val now = System.currentTimeMillis()
+        if (
+            session.startedAtMs <= 0L ||
+            (
+                session.startedAtMs > now &&
+                    session.startedAtMs - now >
+                    DriveRecoveryRules.FUTURE_TOLERANCE_MS
+                ) ||
+            (
+                state.lastHeartbeatAtMs > now &&
+                    state.lastHeartbeatAtMs - now >
+                    DriveRecoveryRules.FUTURE_TOLERANCE_MS
+                )
+        ) {
+            holdForRecovery(
+                "Phone time changed. Drive needs attention.",
+                LiveErrorCodes.CLOCK_CHANGED
+            )
+            return false
+        }
+
+        runtimeState = state
+        return true
+    }
+
+    private suspend fun reconcileRuntimeRecords() {
+        try {
+            withContext(Dispatchers.IO) {
+                for (driveId in runtimeStore.listDriveIds()) {
+                    try {
+                        val session = dao.getSession(driveId)
+                        if (session == null || session.status != "ACTIVE") {
+                            runtimeStore.delete(driveId)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Runtime record cleanup failed.", error)
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.e(TAG, "Runtime reconciliation failed.", error)
+        }
+    }
+
+    private fun holdForRecovery(
+        message: String,
+        errorCode: String = LiveErrorCodes.RECOVERY_REQUIRED
+    ) {
+        freezeActiveClock()
+        isPaused = true
+        recoveryBlocked = true
+        setLiveError(errorCode, message)
+        stopLocationUpdates()
+        releaseWakeLock()
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        stopLiveTickLoop()
+        updateNotification()
+    }
+
+    private suspend fun saveRuntime(state: DriveRuntimeState): Boolean {
+        lastHeartbeatAttemptElapsedMs = SystemClock.elapsedRealtime()
+
+        return try {
+            withContext(Dispatchers.IO) {
+                runtimeStore.save(state)
+            }
+
+            if (lastErrorCode == LiveErrorCodes.STATE_SAVE_FAILED) {
+                clearLiveError()
+                updateNotification()
+            }
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.e(TAG, "Runtime state could not be persisted.", error)
+            setLiveError(
+                LiveErrorCodes.STATE_SAVE_FAILED,
+                ERROR_STATE_SAVE
+            )
+            false
+        }
+    }
+
+    private fun runtimeNowMs(): Long {
+        val state = runtimeState ?: return System.currentTimeMillis()
+        return maxOf(
+            System.currentTimeMillis(),
+            state.startedAtMs,
+            state.lastHeartbeatAtMs,
+            state.pausedAtMs ?: state.startedAtMs,
+            state.completedPauses.lastOrNull()?.endedAtMs
+                ?: state.startedAtMs
+        )
+    }
+
+    private fun startHeartbeatLoop() {
+        heartbeatJob?.cancel()
+        val driveId = activeDriveId ?: return
+
+        heartbeatJob = scope.launch {
+            while (isActive) {
+                delay(DriveRuntimeStore.HEARTBEAT_WRITE_INTERVAL_MS)
+                enqueue(Command.Heartbeat(driveId))
+            }
+        }
+    }
+
+    private suspend fun heartbeatInternal(driveId: String) {
+        if (activeDriveId != driveId || isStopping) return
+
+        if (sessionElapsedMs() >= DriveRecoveryRules.MAX_DURATION_MS) {
+            stopDriveInternal(driveId, "Native 24-hour session limit reached.")
             return
         }
-        val age = System.currentTimeMillis() - session.startedAtMs
 
-        if (age > STALE_SESSION_THRESHOLD_MS) {
-            val finalized = DriveFinalizer.finalizeDrive(applicationContext, dao, session)
-            dao.insertFinalizedDrive(finalized)
-            dao.updateSession(
-                session.copy(
-                    status = "FINALIZED",
-                    endedAtMs = finalized.endedAtMs,
-                    updatedAtMs = System.currentTimeMillis()
-                )
-            )
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        val previous = runtimeState ?: return
+        if (recoveryBlocked && previous.pausedAtMs == null) return
+
+        val lastAttempt = lastHeartbeatAttemptElapsedMs
+        if (
+            lastAttempt != null &&
+            SystemClock.elapsedRealtime() - lastAttempt <
+            DriveRuntimeStore.HEARTBEAT_WRITE_INTERVAL_MS
+        ) {
+            return
+        }
+
+        val next = previous.copy(lastHeartbeatAtMs = runtimeNowMs())
+        if (saveRuntime(next)) {
+            runtimeState = next
+            if (previous.pausedAtMs != null) recoveryBlocked = false
+            publishLiveStats()
         } else {
-            activeDriveId = session.driveId
-            isPaused = false
-            // Update the notification now that we know the real drive ID.
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                buildForegroundNotification(session.driveId, paused = false),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-            )
-            acquireWakeLock()
-            if (hasLocationPermission()) {
-                startLocationUpdates()
-            }
+            updateNotification()
         }
     }
 
-    // -----------------------------------------------------------------
-    // Location tracking
-    // -----------------------------------------------------------------
+    private fun startLiveTickLoop() {
+        liveTickJob?.cancel()
+        val driveId = activeDriveId ?: return
 
-    private fun setupLocationRequest() {
-    locationRequest = LocationRequest.Builder(
-        Priority.PRIORITY_HIGH_ACCURACY,
-        1_000L
-    )
-        .setMinUpdateIntervalMillis(500L)
-        .setMinUpdateDistanceMeters(0f)
+        liveTickJob = scope.launch {
+            while (isActive) {
+                delay(1_000L)
 
-        // Do not batch active-drive fixes. Each update should be delivered
-        // as promptly as the fused provider produces it.
-        .setMaxUpdateDelayMillis(0L)
-
-        .build()
-}
-
-    private fun setupLocationCallback() {
-        locationCallback = object : LocationCallback() {
-            override fun onLocationResult(result: LocationResult) {
-                result.locations.forEach { location -> handleLocation(location) }
-            }
-
-            override fun onLocationAvailability(availability: LocationAvailability) {
-                if (!availability.isLocationAvailable) {
-                    android.util.Log.w("DriveTrackingService", "Location currently unavailable")
+                // Coalesce ticks while a database operation is pending.
+                if (!tickQueued) {
+                    tickQueued = true
+                    enqueue(Command.Tick(driveId))
                 }
             }
         }
     }
 
-    private fun startLocationUpdates() {
-        if (!hasLocationPermission()) {
-            stopAsIncomplete("permission missing at startLocationUpdates")
+    private fun stopLiveTickLoop() {
+        liveTickJob?.cancel()
+        liveTickJob = null
+        // A queued tick still clears tickQueued when it is consumed.
+    }
+
+    private suspend fun tickInternal(driveId: String) {
+        if (activeDriveId != driveId || isStopping) return
+
+        if (sessionElapsedMs() >= DriveRecoveryRules.MAX_DURATION_MS) {
+            stopDriveInternal(driveId, "Native 24-hour session limit reached.")
             return
         }
 
-        try {
-            fusedClient.requestLocationUpdates(
-                locationRequest,
-                locationCallback,
-                mainLooper
+        publishLiveStats()
+    }
+
+    private fun initializeElapsedClock(session: DriveSessionEntity) {
+        sessionElapsedAtAnchorMs =
+            (System.currentTimeMillis() - session.startedAtMs)
+                .coerceAtLeast(0L)
+        sessionElapsedAnchorMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun sessionElapsedMs(): Long =
+        sessionElapsedAtAnchorMs +
+            (SystemClock.elapsedRealtime() - sessionElapsedAnchorMs)
+                .coerceAtLeast(0L)
+
+    private fun initializeActiveClock() {
+        val state = runtimeState
+        val now = System.currentTimeMillis()
+
+        activeClockAtAnchorMs = if (state == null) {
+            0L
+        } else {
+            val through = state.pausedAtMs?.coerceAtMost(now) ?: now
+            val pausedMs = state.completedPauses.sumOf {
+                it.endedAtMs - it.startedAtMs
+            }
+
+            (through - state.startedAtMs - pausedMs)
+                .coerceIn(0L, DriveRecoveryRules.MAX_DURATION_MS)
+        }
+
+        activeClockAnchorElapsedMs = SystemClock.elapsedRealtime()
+        activeClockRunning = false
+    }
+
+    private fun activeDurationMs(
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ): Long {
+        val elapsed = if (activeClockRunning) {
+            (nowElapsedMs - activeClockAnchorElapsedMs)
+                .coerceAtLeast(0L)
+        } else {
+            0L
+        }
+
+        return (activeClockAtAnchorMs + elapsed)
+            .coerceIn(0L, DriveRecoveryRules.MAX_DURATION_MS)
+    }
+
+    private fun startActiveClock() {
+        if (activeClockRunning) return
+        activeClockAnchorElapsedMs = SystemClock.elapsedRealtime()
+        activeClockRunning = true
+    }
+
+    private fun freezeActiveClock() {
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        activeClockAtAnchorMs = activeDurationMs(nowElapsedMs)
+        activeClockAnchorElapsedMs = nowElapsedMs
+        activeClockRunning = false
+    }
+
+    private fun publishLiveStats() {
+        if (isDestroying) return
+
+        val state = when {
+            isStopping -> DriveRunState.STOPPING
+            recoveryBlocked || multipleSessionsHeld ->
+                DriveRunState.RECOVERY_REQUIRED
+            activeDriveId == null -> DriveRunState.NONE
+            isPaused -> DriveRunState.PAUSED
+            else -> DriveRunState.ACTIVE
+        }
+
+        // Use exactly one monotonic instant for duration and publication.
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        val hasBoundDrive = activeDriveId != null
+
+        DriveLiveState.publish(
+            DriveLiveStats(
+                driveId = activeDriveId,
+                ownerUserId = runtimeState?.ownerUserId,
+                state = state,
+                serviceAlive = true,
+                startedAtMs = if (hasBoundDrive) sessionStartedAtMs else null,
+                unfinishedSessionCount = unfinishedSessionCount,
+                activeDurationMs = if (hasBoundDrive) {
+                    activeDurationMs(nowElapsedMs)
+                } else {
+                    0L
+                },
+                activeDurationRunning =
+                    hasBoundDrive && activeClockRunning,
+                activeDurationMeasuredAtElapsedMs =
+                    if (hasBoundDrive) nowElapsedMs else null,
+                distanceMeters = if (hasBoundDrive) {
+                    distanceTracker.distanceMeters
+                } else {
+                    0.0
+                },
+                pointCount = if (hasBoundDrive) storedPointCount else 0,
+                lastPointAtMs =
+                    if (hasBoundDrive) lastStoredPointAtMs else null,
+                lastFixArrivalElapsedMs =
+                    if (hasBoundDrive) lastFixArrivalElapsedMs else null,
+                errorCode = lastErrorCode,
+                lastError = lastError
+            ),
+            nowElapsedMs = nowElapsedMs
+        )
+    }
+
+    private fun finishService() {
+        freezeActiveClock()
+        stopLocationUpdates()
+        releaseWakeLock()
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        stopLiveTickLoop()
+
+        activeDriveId = null
+        sessionStartedAtMs = null
+        runtimeState = null
+        multipleSessionsHeld = false
+        isPaused = false
+        isStopping = false
+        recoveryBlocked = false
+        clearLiveError()
+        consecutivePointFailures = 0
+        lastHeartbeatAttemptElapsedMs = null
+        unfinishedSessionCount = null
+        lastFixArrivalElapsedMs = null
+
+        distanceTracker = DriveDistanceTracker()
+        storedPointCount = 0
+        lastStoredPointAtMs = null
+        progressNeedsReload = false
+        activeClockAtAnchorMs = 0L
+        activeClockRunning = false
+
+        DriveLiveState.clear()
+
+        if (stopSelfResult(processingStartId)) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
+    }
+
+    private fun setupLocationRequest() {
+        locationRequest = LocationRequest.Builder(
+            Priority.PRIORITY_HIGH_ACCURACY,
+            1_000L
+        )
+            .setMinUpdateIntervalMillis(500L)
+            .setMinUpdateDistanceMeters(0f)
+            .setMaxUpdateDelayMillis(0L)
+            .build()
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun startLocationUpdates() {
+        val driveId = activeDriveId
+            ?: throw ServiceCommandException(
+                "NO_ACTIVE_DRIVE",
+                "There is no bound drive to record."
             )
-        } catch (e: SecurityException) {
-            stopAsIncomplete("SecurityException requesting location updates")
+
+        if (!hasLocationPermission()) {
+            throw ServiceCommandException(
+                "PERMISSION_DENIED",
+                "Location permission is missing."
+            )
+        }
+
+        if (locationCallback != null) return
+
+        lastFixArrivalElapsedMs = null
+        locationGeneration++
+        val generation = locationGeneration
+
+        val callback = object : LocationCallback() {
+            override fun onLocationResult(result: LocationResult) {
+                for (location in result.locations) {
+                    handleLocation(location, driveId, generation)
+                }
+            }
+
+            override fun onLocationAvailability(
+                availability: LocationAvailability
+            ) {
+                if (
+                    generation == locationGeneration &&
+                    !availability.isLocationAvailable
+                ) {
+                    Log.w(TAG, "Location currently unavailable.")
+                }
+            }
+        }
+
+        locationCallback = callback
+
+        try {
+            withTimeout(LOCATION_START_TIMEOUT_MS) {
+                suspendCancellableCoroutine<Unit> { continuation ->
+                    fusedClient.requestLocationUpdates(
+                        locationRequest,
+                        callback,
+                        mainLooper
+                    ).addOnCompleteListener { task ->
+                        if (!continuation.isActive) {
+                            try {
+                                fusedClient.removeLocationUpdates(callback)
+                            } catch (error: Exception) {
+                                Log.w(
+                                    TAG,
+                                    "Late location subscription cleanup failed.",
+                                    error
+                                )
+                            }
+                        } else if (task.isSuccessful) {
+                            continuation.resume(Unit)
+                        } else {
+                            Log.e(
+                                TAG,
+                                "Location subscription was not accepted.",
+                                task.exception
+                            )
+                            continuation.resumeWithException(
+                                ServiceCommandException(
+                                    "LOCATION_START_FAILED",
+                                    "Android could not start location updates."
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (timeout: TimeoutCancellationException) {
+            stopLocationUpdates()
+            throw ServiceCommandException(
+                "LOCATION_START_TIMEOUT",
+                "Location subscription did not finish in time."
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: SecurityException) {
+            stopLocationUpdates()
+            throw ServiceCommandException(
+                "PERMISSION_DENIED",
+                "Android denied the location subscription."
+            )
+        } catch (error: Exception) {
+            stopLocationUpdates()
+            throw error
         }
     }
 
     private fun stopLocationUpdates() {
-        if (::fusedClient.isInitialized && ::locationCallback.isInitialized) {
-            fusedClient.removeLocationUpdates(locationCallback)
-        }
-    }
+        locationGeneration++
+        lastFixArrivalElapsedMs = null
 
-    private fun handleLocation(location: android.location.Location) {
-    val driveId = activeDriveId ?: return
+        val callback = locationCallback ?: return
+        locationCallback = null
 
-    // Mid-drive permission revocation check — Android won't always kill
-    // the callback immediately, so verify on every fix.
-    if (!hasLocationPermission()) {
-        stopAsIncomplete("permission revoked mid-drive")
-        return
-    }
-
-    // Renew the wake lock on every fix so long drives (>10 min) don't
-    // lose CPU wake and silently drop GPS points mid-trip.
-    renewWakeLock()
-
-    val point = DrivePointEntity(
-        driveId = driveId,
-        timestampMs = location.time,
-        elapsedRealtimeNanos = location.elapsedRealtimeNanos,
-        latitude = location.latitude,
-        longitude = location.longitude,
-        speedMetersPerSecond = if (location.hasSpeed()) location.speed else null,
-        bearingDegrees = if (location.hasBearing()) location.bearing else null,
-        altitudeMeters = if (location.hasAltitude()) location.altitude else null,
-        accuracyMeters = if (location.hasAccuracy()) location.accuracy else null,
-        provider = location.provider
-    )
-
-    // ✅ Add the try/catch here — inside handleLocation
-    scope.launch {
         try {
-            dao.insertPoint(point)
-        } catch (e: Exception) {
-            android.util.Log.e("DriveTrackingService", "Failed to insert point", e)
+            fusedClient.removeLocationUpdates(callback)
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not remove location updates.", error)
         }
     }
-}
 
+    private fun handleLocation(
+        location: Location,
+        driveId: String,
+        generation: Long
+    ) {
+        if (
+            activeDriveId != driveId ||
+            generation != locationGeneration ||
+            isPaused || isStopping || isDestroying
+        ) {
+            return
+        }
 
-    // -----------------------------------------------------------------
-    // Wake lock
-    // -----------------------------------------------------------------
+        if (sessionElapsedMs() >= DriveRecoveryRules.MAX_DURATION_MS) {
+            enqueue(
+                Command.Stop(driveId, "Native 24-hour session limit reached.")
+            )
+            return
+        }
+
+        if (!hasLocationPermission()) {
+            setLiveError(
+                LiveErrorCodes.PERMISSION_MISSING,
+                "Location permission was revoked."
+            )
+            enqueue(Command.Pause(driveId))
+            return
+        }
+
+        lastFixArrivalElapsedMs = SystemClock.elapsedRealtime()
+        renewWakeLock()
+
+        enqueue(
+            Command.Record(
+                DrivePointEntity(
+                    driveId = driveId,
+                    timestampMs = location.time,
+                    elapsedRealtimeNanos = location.elapsedRealtimeNanos,
+                    latitude = location.latitude,
+                    longitude = location.longitude,
+                    speedMetersPerSecond =
+                        if (location.hasSpeed()) location.speed else null,
+                    bearingDegrees =
+                        if (location.hasBearing()) location.bearing else null,
+                    altitudeMeters =
+                        if (location.hasAltitude()) location.altitude else null,
+                    accuracyMeters =
+                        if (location.hasAccuracy()) location.accuracy else null,
+                    provider = location.provider
+                )
+            )
+        )
+    }
 
     private fun acquireWakeLock() {
         if (wakeLock?.isHeld == true) return
 
-        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        wakeLock = pm.newWakeLock(
+        val manager = getSystemService(Context.POWER_SERVICE)
+            as? PowerManager ?: return
+
+        wakeLock = manager.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
             WAKE_LOCK_TAG
         ).apply {
@@ -456,27 +1888,21 @@ class DriveTrackingService : Service() {
         }
     }
 
-    /**
-     * Re-acquires the wake lock with a fresh timeout. Safe to call repeatedly —
-     * acquire() on a held PARTIAL_WAKE_LOCK simply extends the timeout window.
-     */
     private fun renewWakeLock() {
         val lock = wakeLock
         if (lock == null || !lock.isHeld) {
             acquireWakeLock()
-            return
+        } else {
+            lock.acquire(WAKE_LOCK_TIMEOUT_MS)
         }
-        lock.acquire(WAKE_LOCK_TIMEOUT_MS)
     }
 
     private fun releaseWakeLock() {
-        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock?.let {
+            if (it.isHeld) it.release()
+        }
         wakeLock = null
     }
-
-    // -----------------------------------------------------------------
-    // Notification (with Stop action button)
-    // -----------------------------------------------------------------
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -485,16 +1911,34 @@ class DriveTrackingService : Service() {
                 CHANNEL_NAME,
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Visible while NJDrive50 records an active drive."
+                description =
+                    "Visible while NJDrive50 records an active drive."
             }
-            getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+
+            getSystemService(NotificationManager::class.java)
+                ?.createNotificationChannel(channel)
         }
     }
 
-    private fun buildForegroundNotification(driveId: String, paused: Boolean): Notification {
+    private fun promoteToForeground(): Boolean {
+        return try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildForegroundNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            )
+            true
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not start foreground service.", error)
+            false
+        }
+    }
+
+    private fun buildForegroundNotification(): Notification {
         val stopIntent = Intent(this, DriveTrackingService::class.java).apply {
             action = ACTION_STOP
-            putExtra(EXTRA_DRIVE_ID, driveId)
+            activeDriveId?.let { putExtra(EXTRA_DRIVE_ID, it) }
         }
 
         val stopPendingIntent = PendingIntent.getService(
@@ -504,65 +1948,75 @@ class DriveTrackingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val text = lastError ?: when {
+            recoveryBlocked -> "Drive recovery needs attention."
+            isPaused -> "Drive tracking is paused."
+            activeDriveId == null -> "Preparing drive recording."
+            else -> "Drive tracking is active."
+        }
+
+        val stopLabel = if (multipleSessionsHeld) {
+            "Stop All Unfinished"
+        } else {
+            "Stop Drive"
+        }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("NJDrive50 is recording your drive")
-            .setContentText(if (paused) "Drive tracking is paused." else "Drive tracking is active.")
+            .setContentTitle("NJDrive50 drive recording")
+            .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .addAction(
                 android.R.drawable.ic_media_pause,
-                "Stop Drive",
+                stopLabel,
                 stopPendingIntent
             )
             .build()
     }
 
-    /**
-     * Updates the existing foreground notification in place (no re-promotion
-     * needed — the service is already in the foreground from startDriveInternal).
-     */
-    private fun updateNotification(driveId: String, paused: Boolean) {
-        val notification = buildForegroundNotification(driveId, paused)
-        getSystemService(NotificationManager::class.java)
-            ?.notify(NOTIFICATION_ID, notification)
-    }
+    private fun updateNotification() {
+        publishLiveStats()
 
-    // -----------------------------------------------------------------
-    // Lifecycle safety
-    // -----------------------------------------------------------------
+        try {
+            getSystemService(NotificationManager::class.java)?.notify(
+                NOTIFICATION_ID,
+                buildForegroundNotification()
+            )
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not update notification.", error)
+        }
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        // App swiped away from recents. Recording should continue —
-        // this is intentionally a no-op so the foreground service keeps running.
-        // Do NOT call stopSelf() or stopAsIncomplete() here.
+        // Removing the activity from recents does not stop recording.
     }
 
     override fun onDestroy() {
-        // Defensive finalization: if the service is being destroyed while a
-        // drive is still ACTIVE (e.g. killed by the system unexpectedly),
-        // force-finalize rather than leaving an orphaned session.
-        val driveId = activeDriveId
-        if (driveId != null) {
-            scope.launch {
-                val session = dao.getSession(driveId)
-                if (session != null && session.status == "ACTIVE") {
-                    val finalized = DriveFinalizer.finalizeDrive(applicationContext, dao, session)
-                    dao.insertFinalizedDrive(finalized)
-                    dao.updateSession(
-                        session.copy(
-                            status = "FINALIZED",
-                            endedAtMs = finalized.endedAtMs,
-                            updatedAtMs = System.currentTimeMillis()
-                        )
-                    )
-                }
-            }
-        }
+        isDestroying = true
+        DriveCommandBridge.fail(
+            inFlightRequestId,
+            "COMMAND_OUTCOME_UNKNOWN",
+            "Service interrupted. Check native drive state."
+        )
 
+        heartbeatJob?.cancel()
+        stopLiveTickLoop()
         stopLocationUpdates()
         releaseWakeLock()
+        commands.close()
+
+        while (true) {
+            val queued = commands.tryReceive().getOrNull() ?: break
+            DriveCommandBridge.fail(
+                queued.requestId,
+                "SERVICE_UNAVAILABLE",
+                "Recording service stopped before this command was processed."
+            )
+        }
+
+        DriveLiveState.clear()
         job.cancel()
         super.onDestroy()
     }

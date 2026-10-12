@@ -9,9 +9,8 @@ import androidx.room.Update
 @Dao
 interface DriveDao {
 
-    // -----------------------------
-    // Drive Points (raw GPS evidence)
-    // -----------------------------
+    // Raw GPS evidence
+
     @Insert
     suspend fun insertPoint(point: DrivePointEntity)
 
@@ -23,7 +22,15 @@ interface DriveDao {
         WHERE driveId = :driveId
         ORDER BY timestampMs ASC, id ASC
     """)
-    suspend fun getPointsForDrive(driveId: String): List<DrivePointEntity>
+    suspend fun getPointsForDrive(
+        driveId: String
+    ): List<DrivePointEntity>
+
+    @Query("""
+        SELECT MAX(timestampMs) FROM drive_points
+        WHERE driveId = :driveId
+    """)
+    suspend fun getLastPointTimestamp(driveId: String): Long?
 
     @Query("DELETE FROM drive_points WHERE driveId = :driveId")
     suspend fun deletePointsForDrive(driveId: String)
@@ -31,10 +38,8 @@ interface DriveDao {
     @Query("DELETE FROM drive_points")
     suspend fun deleteAllPoints()
 
+    // Active/in-progress sessions
 
-    // -----------------------------
-    // Drive Session (active/in-progress)
-    // -----------------------------
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSession(session: DriveSessionEntity)
 
@@ -55,16 +60,21 @@ interface DriveDao {
     """)
     suspend fun getActiveSession(): DriveSessionEntity?
 
+    @Query("""
+        SELECT * FROM drive_sessions
+        WHERE status = 'ACTIVE'
+        ORDER BY startedAtMs ASC, driveId ASC
+    """)
+    suspend fun getActiveSessions(): List<DriveSessionEntity>
+
     @Query("DELETE FROM drive_sessions WHERE driveId = :driveId")
     suspend fun deleteSession(driveId: String)
 
     @Query("DELETE FROM drive_sessions")
     suspend fun deleteAllSessions()
 
+    // Finalized drives
 
-    // -----------------------------
-    // Finalized Drive (immutable truth)
-    // -----------------------------
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertFinalizedDrive(drive: FinalizedDriveEntity)
 
@@ -73,14 +83,19 @@ interface DriveDao {
         WHERE driveId = :driveId
         LIMIT 1
     """)
-    suspend fun getFinalizedDrive(driveId: String): FinalizedDriveEntity?
+    suspend fun getFinalizedDrive(
+        driveId: String
+    ): FinalizedDriveEntity?
 
     @Query("""
         SELECT * FROM finalized_drives
         WHERE startedAtMs BETWEEN :fromMs AND :toMs
         ORDER BY startedAtMs DESC
     """)
-    suspend fun getFinalizedDrivesInRange(fromMs: Long, toMs: Long): List<FinalizedDriveEntity>
+    suspend fun getFinalizedDrivesInRange(
+        fromMs: Long,
+        toMs: Long
+    ): List<FinalizedDriveEntity>
 
     @Query("DELETE FROM finalized_drives WHERE driveId = :driveId")
     suspend fun deleteFinalizedDrive(driveId: String)

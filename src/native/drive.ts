@@ -1,8 +1,16 @@
 // src/native/drive.ts
 import { registerPlugin } from '@capacitor/core'
 
-export type DriveVerificationStatus = 'VERIFIED' | 'ESTIMATED' | 'INCOMPLETE'
-export type DriveTypeClassification = 'DAY_ONLY' | 'NIGHT_ONLY' | 'MIXED' | 'UNKNOWN'
+export type DriveVerificationStatus =
+  | 'VERIFIED'
+  | 'ESTIMATED'
+  | 'INCOMPLETE'
+
+export type DriveTypeClassification =
+  | 'DAY_ONLY'
+  | 'NIGHT_ONLY'
+  | 'MIXED'
+  | 'UNKNOWN'
 
 export interface FinalizedDrive {
   driveId: string
@@ -17,6 +25,14 @@ export interface FinalizedDrive {
   pointCount: number
   finalizedAtMs: number
   schemaVersion: number
+}
+
+export interface StartDriveOptions {
+  driveId: string
+
+  // Firebase UID. Optional during integration so existing callers compile.
+  // Only a newly created native session receives this owner.
+  userId?: string
 }
 
 export interface StartDriveResult {
@@ -38,15 +54,144 @@ export interface DeleteAllLocalDataResult {
   success: boolean
 }
 
+// Codes the native plugin rejects with. The service can also send its own
+// code in a failed reply, so callers must handle codes outside this list.
+export type DriveRejectionCode =
+  | 'INVALID_ARGUMENT'
+  | 'PLUGIN_UNAVAILABLE'
+  | 'PERMISSION_DENIED'
+  | 'SERVICE_START_FAILED'
+  | 'COMMAND_TIMEOUT'
+  | 'COMMAND_OUTCOME_UNKNOWN'
+  | 'FINALIZED_RECORD_UNAVAILABLE'
+  | 'LIVE_STATE_CHANGING'
+  | 'READ_INTERRUPTED'
+  | 'READ_FAILED'
+  | 'DRIVE_NOT_FOUND'
+  | 'DRIVE_STILL_ACTIVE'
+  | 'DELETE_INTERRUPTED'
+  | 'DELETE_FAILED'
+
+// Native rejections provide a message and usually a code.
+// Promise rejection values still need checking inside catch blocks.
+export interface DriveCommandError {
+  code?: DriveRejectionCode | (string & {})
+  message?: string
+}
+
+// Returns the native rejection code, or null when the value has none.
+export function getDriveErrorCode(error: unknown): string | null {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code
+    return typeof code === 'string' ? code : null
+  }
+  return null
+}
+
+// After these rejections the native command may still have completed.
+// Read native state (getLiveStats) and reconcile; do not save a separate
+// JavaScript fallback drive.
+export function isDriveOutcomeUncertain(error: unknown): boolean {
+  const code = getDriveErrorCode(error)
+  return code === 'COMMAND_TIMEOUT' || code === 'COMMAND_OUTCOME_UNKNOWN'
+}
+
+export type NativeDriveRunState =
+  | 'NONE'
+  | 'ACTIVE'
+  | 'PAUSED'
+  | 'RECOVERY_REQUIRED'
+  | 'STOPPING'
+
+export type NativeRecoveryDecision =
+  | 'FINALIZE'
+  | 'KEEP_PAUSED'
+  | 'RESUME'
+  | 'PAUSE_FOR_CONFIRMATION'
+  | 'HOLD_CLOCK'
+  | 'HOLD_RUNTIME'
+
+export type NativeLiveErrorCode =
+  | 'NO_LOCATION_UPDATES'
+  | 'POINT_WRITE_FAILING'
+  | 'STATE_SAVE_FAILED'
+  | 'PERMISSION_MISSING'
+  | 'CLOCK_CHANGED'
+  | 'LIVE_REFRESH_FAILED'
+  | 'RECOVERY_REQUIRED'
+  | 'OTHER'
+
+export interface NativeDriveLiveStats {
+  sequence: number
+  processEpoch: string
+
+  // LIVE is a service publication; ROOM is saved evidence.
+  source: 'LIVE' | 'ROOM'
+  snapshotAgeMs: number | null
+
+  driveId: string | null
+  state: NativeDriveRunState
+  unfinishedSessionCount: number | null
+  startedAtMs: number | null
+
+  // ROOM duration stops at saved evidence and never runs forward.
+  // Null means timing cannot safely be reconstructed.
+  activeDurationMs: number | null
+  activeDurationRunning: boolean
+  durationExtrapolationCapped: boolean
+
+  // Null totals are used when multiple unfinished drives exist.
+  distanceMeters: number | null
+  pointCount: number | null
+  lastPointAtMs: number | null
+
+  // Callback-arrival age is available only from live native evidence.
+  lastFixAgeMs: number | null
+
+  errorCode: NativeLiveErrorCode | null
+  errorMessage: string | null
+
+  reconciliationRequired: boolean
+
+  // Advice from existing recovery rules, never an action performed
+  // by getLiveStats.
+  recoveryDecision: NativeRecoveryDecision | null
+}
+
 export interface NativeDrivePlugin {
-  startDrive(options: { driveId: string }): Promise<StartDriveResult>
-  pauseDrive(options: { driveId: string }): Promise<PauseDriveResult>
-  resumeDrive(options: { driveId: string }): Promise<ResumeDriveResult>
-  stopDrive(options: { driveId: string }): Promise<FinalizedDrive>
-  getDriveById(options: { driveId: string }): Promise<FinalizedDrive>
+  // Resolves after Android accepts the location subscription.
+  // This does not guarantee that a GPS fix has arrived.
+  startDrive(options: StartDriveOptions): Promise<StartDriveResult>
+
+  // Resolves after GPS is paused and pause metadata is saved.
+  pauseDrive(options: {
+    driveId: string
+  }): Promise<PauseDriveResult>
+
+  // Resolves after pause metadata is saved and Android accepts
+  // the resumed location subscription.
+  resumeDrive(options: {
+    driveId: string
+  }): Promise<ResumeDriveResult>
+
+  // Resolves with the native finalized record.
+  // A timeout does not cancel finalization or prove failure.
+  stopDrive(options: {
+    driveId: string
+  }): Promise<FinalizedDrive>
+
+  // Read-only. Does not restart recording or finalize saved drives.
+  getLiveStats(): Promise<NativeDriveLiveStats>
+
+  getDriveById(options: {
+    driveId: string
+  }): Promise<FinalizedDrive>
+
   deleteAllLocalData(): Promise<DeleteAllLocalDataResult>
 }
 
+// On the web build there is no native implementation, so every call
+// rejects. Guard calls with Capacitor.isNativePlatform().
 const Drive = registerPlugin<NativeDrivePlugin>('Drive')
 
 export default Drive

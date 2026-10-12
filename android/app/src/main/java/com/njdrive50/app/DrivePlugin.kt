@@ -321,12 +321,37 @@ class DrivePlugin : Plugin() {
         )
     }
 
+    @PluginMethod
+    fun setAccountContext(call: PluginCall) {
+        if (!call.data.has("userId")) {
+            call.reject("userId must be a signed-in UID or null.", "INVALID_ARGUMENT")
+            return
+        }
+        val raw = call.data.opt("userId")
+        val userId: String? = when {
+            raw == JSONObject.NULL -> null
+            raw is String && raw.isNotBlank() -> raw
+            else -> {
+                call.reject("userId must be a signed-in UID or null.", "INVALID_ARGUMENT")
+                return
+            }
+        }
+
+        sendCommand(
+            call = call,
+            driveId = null,
+            userId = userId,
+            action = DriveTrackingService.ACTION_SET_ACCOUNT,
+            expectedState = null
+        )
+    }
+
     private fun sendCommand(
         call: PluginCall,
-        driveId: String,
-        userId: String,
+        driveId: String?,
+        userId: String?,
         action: String,
-        expectedState: DriveCommandBridge.State
+        expectedState: DriveCommandBridge.State?
     ) {
         if (destroyed) {
             call.reject("Drive plugin is unavailable.", "PLUGIN_UNAVAILABLE")
@@ -404,8 +429,10 @@ class DrivePlugin : Plugin() {
 
                     is DriveCommandBridge.Outcome.Completed -> {
                         if (
-                            outcome.driveId != driveId ||
-                            outcome.state != expectedState
+                            expectedState != null && (
+                                outcome.driveId != driveId ||
+                                outcome.state != expectedState
+                            )
                         ) {
                             rejectPending(
                                 request.requestId,
@@ -415,7 +442,10 @@ class DrivePlugin : Plugin() {
                             return@launch
                         }
 
-                        val result = if (
+                        val result = if (expectedState == null) {
+                            // Account changes expose no bound drive identifiers.
+                            JSObject().apply { put("success", true) }
+                        } else if (
                             expectedState ==
                             DriveCommandBridge.State.FINALIZED
                         ) {
@@ -424,7 +454,7 @@ class DrivePlugin : Plugin() {
                             val entity = withContext(Dispatchers.IO) {
                                 DriveDatabase.getInstance(context)
                                     .driveDao()
-                                    .getFinalizedDrive(driveId)
+                                    .getFinalizedDrive(checkNotNull(driveId))
                             }
 
                             if (entity == null) {

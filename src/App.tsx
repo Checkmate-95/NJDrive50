@@ -9,6 +9,8 @@ import {
 import type { User } from "firebase/auth"
 import { onAuthStateChanged } from "firebase/auth"
 import { auth } from "./firebase"
+import { Capacitor } from "@capacitor/core"
+import Drive from "./native/drive"
 import { startupController } from "../core/startupController"
 import AppShell from "./layout/AppShell"
 import ErrorBoundary from "./components/ErrorBoundary"
@@ -146,11 +148,26 @@ const PAYWALL_EXIT_SCREEN: Screen = "settings"
 // Release builds are never bypassed.
 const DEV_BILLING_BYPASS = import.meta.env.DEV && !isBillingSupported()
 
-function LoadingScreen() {
+function LoadingScreen({
+  message,
+  onRetry,
+}: {
+  message?: string
+  onRetry?: () => void
+} = {}) {
   return (
     <div className="flex min-h-dvh w-full items-center justify-center bg-[#08194A]">
       <div className="rounded-2xl bg-white/10 px-6 py-4 text-sm font-semibold text-white backdrop-blur-sm">
-        Loading…
+        {message ?? "Loadingâ€¦"}
+        {onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="mt-3 block rounded-lg bg-white/20 px-4 py-2 text-white"
+          >
+            Retry
+          </button>
+        )}
       </div>
     </div>
   )
@@ -159,12 +176,15 @@ function LoadingScreen() {
 export default function App() {
   const viteMode = import.meta.env?.MODE
   if (viteMode !== "production") {
-    console.log("🔥 NJDrive50 app loaded")
+    console.log("ðŸ”¥ NJDrive50 app loaded")
   }
 
   const { screen, setScreen, stack, goBack, resetTo } = useNav()
   const [authUser, setAuthUser] = useState<User | null>(null)
   const [authReady, setAuthReady] = useState(false)
+  const [authSyncError, setAuthSyncError] = useState<string | null>(null)
+  const [authRetry, setAuthRetry] = useState(0)
+  const lastAuthUidRef = useRef<string | null | undefined>(undefined)
   const [currentDrive, setCurrentDrive] = useState<DriveEntry | null>(null)
   const prevStackLengthRef = useRef(stack.length)
 
@@ -175,37 +195,83 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       const myCallId = ++authCallIdRef.current
+      const userId = user?.uid ?? null
       setAuthUser(user)
+      setAuthReady(false)
+      setAuthSyncError(null)
 
-      if (myCallId !== authCallIdRef.current) return
+      try {
+        if (Capacitor.isNativePlatform()) {
+          const result = await Drive.setAccountContext({ userId })
+          if (!result.success) throw new Error("Native account handling was not confirmed.")
+        }
+        if (myCallId !== authCallIdRef.current) return
 
-      if (!user) {
-        void usePremiumStore.getState().signOut()
-        resetProfileStore()
-        resetDriveStore()
-        resetActiveDriveStore()
-        useNav.getState().resetTo("login")
+        const previousUserId = lastAuthUidRef.current
+        if (previousUserId !== userId) setCurrentDrive(null)
+        if (previousUserId !== undefined && previousUserId !== userId) {
+          resetProfileStore()
+          resetDriveStore()
+          resetActiveDriveStore()
+        }
+
+        if (!user) {
+          void usePremiumStore.getState().signOut()
+          resetProfileStore()
+          resetDriveStore()
+          resetActiveDriveStore()
+          lastAuthUidRef.current = null
+          useNav.getState().resetTo("login")
+          setAuthReady(true)
+          return
+        }
+
+        if (Capacitor.isNativePlatform()) {
+          // A persisted JavaScript session has no trusted ownership field.
+          // Keep it only when native evidence belongs to this account and
+          // identifies the same drive. This read never resumes recording.
+          try {
+            const native = await Drive.getLiveStats({ userId: user.uid })
+            if (myCallId !== authCallIdRef.current) return
+            const store = useActiveDriveStore.getState()
+            if (!native.driveId || store.session.driveId !== native.driveId) {
+              resetActiveDriveStore()
+            } else if (native.state !== "ACTIVE") {
+              store.pauseDrive(Date.now())
+            }
+          } catch (error) {
+            if (myCallId !== authCallIdRef.current) return
+            console.warn("[Drive] Saved UI session could not be reconciled.", error)
+            resetActiveDriveStore()
+          }
+        }
+        if (myCallId !== authCallIdRef.current) return
+
+        setActiveProfileUser(user.uid)
+
+        // Link RevenueCat to this Firebase account (non-blocking).
+        void usePremiumStore.getState().signIn(user.uid)
+
+        await setActiveDriveUser(user.uid)
+        if (myCallId !== authCallIdRef.current) return
+
+        lastAuthUidRef.current = user.uid
+        startupController(user)
         setAuthReady(true)
-        return
+      } catch (error) {
+        if (myCallId !== authCallIdRef.current) return
+        console.error("[Drive] Account transition was not confirmed.", error)
+        setAuthSyncError(
+          "Account setup was not confirmed. Retry to check native drive state."
+        )
       }
-
-      setActiveProfileUser(user.uid)
-
-      // Link RevenueCat to this Firebase account (non-blocking).
-      void usePremiumStore.getState().signIn(user.uid)
-
-      if (myCallId !== authCallIdRef.current) return
-
-      await setActiveDriveUser(user.uid)
-
-      if (myCallId !== authCallIdRef.current) return
-
-      startupController(user)
-      setAuthReady(true)
     })
 
-    return () => unsubscribe()
-  }, [setScreen])
+    return () => {
+      unsubscribe()
+      ++authCallIdRef.current
+    }
+  }, [setScreen, authRetry])
 
   const safeScreen: Screen = screen ?? (authUser ? "home" : "login")
 
@@ -230,7 +296,12 @@ export default function App() {
   }, [safeScreen, stack.length])
 
   if (!authReady || safeScreen === "loading") {
-    return <LoadingScreen />
+    return (
+      <LoadingScreen
+        message={authSyncError ?? undefined}
+        onRetry={authSyncError ? () => setAuthRetry((value) => value + 1) : undefined}
+      />
+    )
   }
 
   // Closing a paywall that replaced a locked screen: if the user just
@@ -376,7 +447,7 @@ export default function App() {
     >
       <MapProvider>
         <ErrorBoundary key={safeScreen}>
-          <Suspense fallback={<div>Loading…</div>}>
+          <Suspense fallback={<div>Loadingâ€¦</div>}>
             {renderScreen()}
           </Suspense>
         </ErrorBoundary>

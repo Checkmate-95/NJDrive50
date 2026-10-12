@@ -62,6 +62,7 @@ class DriveTrackingService : Service() {
         const val ACTION_STOP = "STOP_DRIVE"
         const val ACTION_PAUSE = "PAUSE_DRIVE"
         const val ACTION_RESUME = "RESUME_DRIVE"
+        const val ACTION_SET_ACCOUNT = "SET_DRIVE_ACCOUNT"
 
         const val EXTRA_DRIVE_ID = "driveId"
         const val EXTRA_USER_ID = "userId"
@@ -98,6 +99,7 @@ class DriveTrackingService : Service() {
 
         data class Pause(val driveId: String) : Command()
         data class Resume(val driveId: String) : Command()
+        data class SetAccount(val userId: String?) : Command()
         data class Record(val point: DrivePointEntity) : Command()
         data class Heartbeat(val driveId: String) : Command()
         data class Tick(val driveId: String) : Command()
@@ -147,6 +149,8 @@ class DriveTrackingService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastNotificationAtElapsedMs: Long? = null
 
+    private var accountContextKnown = false
+    private var accountUserId: String? = null
     private var activeDriveId: String? = null
     private var runtimeState: DriveRuntimeState? = null
     private var multipleSessionsHeld = false
@@ -217,6 +221,9 @@ class DriveTrackingService : Service() {
 
                             is Command.Resume ->
                                 resumeDriveInternal(command.driveId)
+
+                            is Command.SetAccount ->
+                                setAccountInternal(command.userId)
 
                             is Command.Record -> {
                                 recordPointInternal(command.point)
@@ -404,6 +411,10 @@ class DriveTrackingService : Service() {
                 }
             }
 
+            ACTION_SET_ACCOUNT -> {
+                enqueue(Command.SetAccount(userId), startId, requestId)
+            }
+
             else -> {
                 DriveCommandBridge.fail(
                     requestId,
@@ -447,11 +458,74 @@ class DriveTrackingService : Service() {
         }
     }
 
+    /** Updates account context without resuming or finalizing any drive. */
+    private suspend fun setAccountInternal(
+        userId: String?
+    ): DriveCommandBridge.Outcome {
+        accountContextKnown = true
+        accountUserId = userId
+
+        val currentId = activeDriveId
+        if (currentId != null) {
+            val owner = runtimeState?.ownerUserId
+            if (userId == null || owner.isNullOrBlank() || owner != userId) {
+                val outcome = pauseDriveInternal(currentId)
+                if (outcome is DriveCommandBridge.Outcome.Failed) return outcome
+                setLiveError(
+                    LiveErrorCodes.RECOVERY_REQUIRED,
+                    "Recording paused after an account change. Sign in to its account or use notification Stop."
+                )
+                updateNotification()
+                return completed(currentId, DriveCommandBridge.State.PAUSED)
+            }
+            return completed(
+                currentId,
+                if (isPaused) DriveCommandBridge.State.PAUSED
+                else DriveCommandBridge.State.ACTIVE
+            )
+        }
+
+        // Process-local state may be empty after a restart. Persist pauses
+        // for other accounts before acknowledging the account transition.
+        // Unreadable metadata remains untouched and requires recovery.
+        withContext(Dispatchers.IO) {
+            for (session in dao.getActiveSessions()) {
+                val state = (runtimeStore.readSafely(session.driveId)
+                    as? DriveRuntimeRead.Valid)?.state ?: continue
+                if (state.startedAtMs != session.startedAtMs) continue
+                if (
+                    userId != null && !state.ownerUserId.isNullOrBlank() &&
+                    state.ownerUserId == userId
+                ) continue
+
+                val now = maxOf(
+                    System.currentTimeMillis(), state.startedAtMs,
+                    state.lastHeartbeatAtMs,
+                    state.pausedAtMs ?: state.startedAtMs,
+                    state.completedPauses.lastOrNull()?.endedAtMs
+                        ?: state.startedAtMs
+                )
+                runtimeStore.save(state.copy(
+                    pausedAtMs = state.pausedAtMs ?: now,
+                    lastHeartbeatAtMs = now
+                ))
+            }
+        }
+        if (!multipleSessionsHeld) finishService()
+        return completed(null, DriveCommandBridge.State.NONE)
+    }
+
     /** Account rejections are outcomes, not recording failures. */
     private suspend fun authorizeAccountCommand(
         queued: QueuedCommand
     ): DriveCommandBridge.Outcome? {
         if (!queued.accountRequired) return null
+        if (accountContextKnown && accountUserId != queued.userId) {
+            return failed(
+                if (accountUserId == null) "AUTH_REQUIRED" else "OWNER_MISMATCH",
+                "The signed-in account changed. Refresh native drive state."
+            )
+        }
 
         val driveId = when (val command = queued.command) {
             is Command.Start -> command.driveId

@@ -217,6 +217,12 @@ export interface NativeNotificationPermissionStatus {
 }
 
 export interface NativeDrivePlugin {
+  // Acknowledges native account handling before React clears account state.
+  // Explicit null means sign-out. This never resumes or finalizes a drive.
+  setAccountContext(options: {
+    userId: string | null
+  }): Promise<{ success: boolean }>
+
   // Read-only notification permission and visibility check.
   checkNotificationPermissions(): Promise<NativeNotificationPermissionStatus>
 

@@ -38,6 +38,7 @@ export default function HomeDashboardContent({
   const driveHistory = useDriveHistory()
   const drives = useMemo(() => driveHistory ?? [], [driveHistory])
   const activeSession = useActiveDriveStore((s) => s.session)
+  const nativeStats = useActiveDriveStore((s) => s.nativeStats)
   const hasActiveDrive = Boolean(activeSession?.isActive)
 
 
@@ -167,7 +168,7 @@ export default function HomeDashboardContent({
 
   // Permission checks and the location disclosure prompt are now handled
   // entirely by ActiveDriveContent.tsx (startNewDrive / BackgroundLocationDisclosure).
-  // This screen's only job is to navigate there — having two separate disclosure
+  // This screen's only job is to navigate there â€” having two separate disclosure
   // UIs risked showing inconsistent wording to Play Store reviewers.
   const beginDrive = async () => {
     setStartingDrive(true)
@@ -205,12 +206,14 @@ export default function HomeDashboardContent({
                 }`}
               >
                 <span className="text-lg" aria-hidden="true">
-                  🚗
+                  ðŸš—
                 </span>
                 <span>
                   {activeSession?.isRunning
-                    ? `Drive Active — ${formatElapsed(activeDurationSeconds * 1000)}`
-                    : `Drive Paused — ${formatElapsed(activeDurationSeconds * 1000)} (Tap to resume)`}
+                    ? `Drive Active â€” ${(nativeStats?.activeDurationMs === null ? "--:--:--" : formatElapsed(activeDurationSeconds * 1000))}`
+                    : nativeStats?.state === "RECOVERY_REQUIRED"
+                      ? `Drive needs attention â€” ${(nativeStats.activeDurationMs === null ? "--:--:--" : formatElapsed(activeDurationSeconds * 1000))} (Tap to review)`
+                      : `Drive Paused â€” ${(nativeStats?.activeDurationMs === null ? "--:--:--" : formatElapsed(activeDurationSeconds * 1000))} (Tap to resume)`}
                 </span>
               </button>
             )}
@@ -324,14 +327,14 @@ export default function HomeDashboardContent({
 
                   <h3 className="mt-1 text-lg font-bold text-[#0A1E5E] sm:text-xl">
                     {lastDrive
-                      ? `${lastDriveDuration} • ${lastDriveMode}`
+                      ? `${lastDriveDuration} â€¢ ${lastDriveMode}`
                       : "No drives logged yet"}
                   </h3>
 
 
                   <p className="mt-1 max-w-[36rem] text-sm leading-relaxed text-[#0A1E5E]/68">
                     {lastDrive
-                      ? `Started: ${lastDriveStart} • Ended: ${lastDriveEnd}`
+                      ? `Started: ${lastDriveStart} â€¢ Ended: ${lastDriveEnd}`
                       : "Start your first drive to begin tracking progress."}
                   </p>
                 </div>

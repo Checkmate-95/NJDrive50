@@ -10,7 +10,7 @@ interface DriveDashboardProps {
   onMinimize: () => void
   currentSpeed?: number | null
   gpsHeading?: number | null
-  liveMiles?: number
+  liveMiles?: number | null
   outsideTempF?: number | null
   isRunning?: boolean
   hasActiveDrive?: boolean
@@ -114,8 +114,8 @@ export default function DriveDashboard({
 
   const temperatureLabel =
     typeof outsideTempF === "number" && Number.isFinite(outsideTempF)
-      ? `${Math.round(outsideTempF)}°F`
-      : "--°F"
+      ? `${Math.round(outsideTempF)}Â°F`
+      : "--Â°F"
 
   const modeLabel = isNightMode ? "Night Driving" : "Day Driving"
 
@@ -137,7 +137,7 @@ export default function DriveDashboard({
         aria-controls="compass-calibration-popover"
         className="inline-flex min-h-8 min-w-8 touch-manipulation items-center justify-center rounded-full text-yellow-300 transition hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-yellow-200/80 active:scale-95"
       >
-        <span aria-hidden="true">⚠</span>
+        <span aria-hidden="true">âš </span>
       </button>
 
       {isCompassPopoverOpen && (
@@ -307,7 +307,7 @@ export default function DriveDashboard({
         <p className="mt-1 text-[clamp(0.6rem,1.8dvh,0.85rem)] font-semibold leading-tight text-white/80">
           {roundedHeading === null
             ? "Compass unavailable"
-            : `${roundedHeading}° heading`}
+            : `${roundedHeading}Â° heading`}
         </p>
 
         {needsCalibration && (
@@ -331,7 +331,7 @@ export default function DriveDashboard({
             Trip Distance
           </p>
           <p className="mt-0.5 whitespace-nowrap text-[clamp(0.8rem,2.2dvh,1.05rem)] font-extrabold tabular-nums text-white/90">
-            {liveMiles.toFixed(1)}
+            {liveMiles === null ? "—" : liveMiles.toFixed(1)}
             <span className="ml-1 text-[0.6rem] font-bold text-white/65">
               mi
             </span>
@@ -343,7 +343,7 @@ export default function DriveDashboard({
         </p>
 
         <div className="mt-1 flex items-center gap-1 text-center text-[clamp(0.75rem,2.2dvh,1.1rem)] font-semibold text-white/90">
-          <span aria-hidden="true">{isNightMode ? "🌙" : "☀️"}</span>
+          <span aria-hidden="true">{isNightMode ? "ðŸŒ™" : "â˜€ï¸"}</span>
           <span>{modeLabel}</span>
         </div>
       </div>
@@ -388,7 +388,7 @@ export default function DriveDashboard({
             Trip Distance
           </p>
           <p className="mt-0.5 whitespace-nowrap text-[clamp(1rem,4vw,1.5rem)] font-extrabold tabular-nums text-white">
-            {liveMiles.toFixed(1)}
+            {liveMiles === null ? "—" : liveMiles.toFixed(1)}
             <span className="ml-1 text-xs font-bold text-white/70">mi</span>
           </p>
         </div>
@@ -398,7 +398,7 @@ export default function DriveDashboard({
         </p>
 
         <div className="mt-2 flex items-center gap-2 text-sm font-semibold text-white/90 sm:text-base">
-          <span aria-hidden="true">{isNightMode ? "🌙" : "☀️"}</span>
+          <span aria-hidden="true">{isNightMode ? "ðŸŒ™" : "â˜€ï¸"}</span>
           <span>{modeLabel}</span>
         </div>
       </div>

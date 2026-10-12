@@ -12,7 +12,8 @@ import { Geolocation } from "@capacitor/geolocation"
 
 import BackgroundLocationDisclosure from "../components/BackgroundLocationDisclosure"
 import { fetchWeather } from "../services/weather"
-import Drive from "../native/drive"
+import Drive, { getDriveErrorCode } from "../native/drive"
+import { runNativeDriveCommand } from "../native/nativeDriveSync"
 import { auth } from "../firebase"
 import type { FinalizedDrive } from "../native/drive"
 import { createPortal } from "react-dom"
@@ -332,6 +333,8 @@ function ActiveDriveContent({
 
   const {
     session,
+    nativeStats,
+    nativeReadError,
     startDrive,
     pauseDrive,
     resumeDrive,
@@ -490,23 +493,9 @@ function ActiveDriveContent({
     return locationPromise
   }, [])
 
-  const getTotalActiveMs = useCallback(() => {
-    const activeSession = useActiveDriveStore.getState().session
-    const accumulatedMs =
-      activeSession.dayMs +
-      activeSession.nightMs +
-      activeSession.unverifiedMs
-
-    if (
-      activeSession.isActive &&
-      activeSession.isRunning &&
-      activeSession.lastTickAt !== null
-    ) {
-      return accumulatedMs + Math.max(0, Date.now() - activeSession.lastTickAt)
-    }
-
-    return accumulatedMs
-  }, [])
+  const getTotalActiveMs = useCallback(() =>
+    useActiveDriveStore.getState().getActiveDurationMs() ?? 0,
+  [])
 
   const buildDriveSnapshot = useCallback(
     async (options?: {
@@ -683,7 +672,7 @@ function ActiveDriveContent({
       // Continuous live GPS stream for the on-screen dashboard.
   //
   // The native Drive plugin remains the source of truth for the saved drive.
-  // This watch only keeps speed, heading, live mileage, and solar status
+  // This watch only keeps speed, heading, and provisional solar status
   // responsive while Active Drive is visible and running.
   useEffect(() => {
     if (!session.isRunning) return
@@ -901,7 +890,11 @@ function ActiveDriveContent({
   const hasActiveDrive = session.isActive
   const isNight = session.currentMode === "night"
   const isSolarUnverified = session.currentMode === "unverified"
-  const formattedElapsed = formatTime(displayedMs)
+  const formattedElapsed = nativeStats?.activeDurationMs === null
+    ? "--:--:--"
+    : formatTime(displayedMs)
+  const displayedMiles = nativeStats?.distanceMeters === null ? null : session.liveMiles
+  const displayedError = locationError ?? nativeReadError ?? nativeStats?.errorMessage ?? null
 
   const currentSpeed = session.currentSpeed
 
@@ -931,23 +924,18 @@ function ActiveDriveContent({
     setIsStartingDrive(true)
 
     try {
-      if (Capacitor.isNativePlatform()) requireNativeDriveUserId()
       const now = Date.now()
       const newDriveId = makeDriveId()
-      startDrive(now, null, { driveId: newDriveId })
       setLocationError(null)
       setShowStopConfirm(false)
 
-
-      // Native tracking is fire-and-forget from the UI's perspective â€” it
-      // runs independently of whatever happens to this JS poll below.
-      try {
-        await Drive.startDrive({
+      if (Capacitor.isNativePlatform()) {
+        await runNativeDriveCommand(() => Drive.startDrive({
           driveId: newDriveId,
           userId: requireNativeDriveUserId(),
-        })
-      } catch (error) {
-        console.warn("[Drive] Native startDrive failed:", error)
+        }))
+      } else {
+        startDrive(now, null, { driveId: newDriveId })
       }
 
       const coord = await getCurrentLocation()
@@ -968,6 +956,11 @@ function ActiveDriveContent({
 
       setLocationError(null)
       tick(coord, Date.now())
+    } catch (error) {
+      console.warn("[Drive] Start was not confirmed.", error)
+      if (mountedRef.current && driveActionTokenRef.current === actionToken) {
+        setLocationError("Start was not confirmed. Native drive state is being refreshed.")
+      }
     } finally {
       if (
         mountedRef.current &&
@@ -1007,58 +1000,40 @@ function ActiveDriveContent({
 
   const resumeCurrentDrive = async () => {
     if (isStartingDrive) return
-
-    const actionToken = driveActionTokenRef.current + 1
-    driveActionTokenRef.current = actionToken
+    const actionToken = ++driveActionTokenRef.current
     setIsStartingDrive(true)
+    setLocationError(null)
+    setShowStopConfirm(false)
 
     try {
-      resumeDrive(Date.now())
-      setLocationError(null)
-      setShowStopConfirm(false)
-
-
-      if (driveId) {
-        try {
-          await Drive.resumeDrive({
-            driveId,
-            userId: requireNativeDriveUserId(),
-          })
-        } catch (error) {
-          console.warn("[Drive] Native resumeDrive failed:", error)
-
-          // Native tracking never actually resumed â€” roll the JS store
-          // back to paused rather than showing a "running" UI that
-          // doesn't match what's actually being recorded.
-          if (
-            mountedRef.current &&
-            driveActionTokenRef.current === actionToken
-          ) {
-            pauseDrive(Date.now())
-            setLocationError(
-              "Resume could not be confirmed with the tracking service. Please try again."
-            )
+      if (Capacitor.isNativePlatform()) {
+        if (!driveId) throw new Error("Resolve this unfinished drive using notification Stop.")
+        await runNativeDriveCommand(async () => {
+          const userId = requireNativeDriveUserId()
+          if (useActiveDriveStore.getState().nativeStats?.source === "ROOM") {
+            // Binding saved evidence happens only after explicit Resume.
+            try {
+              return await Drive.startDrive({ driveId, userId })
+            } catch (error) {
+              if (getDriveErrorCode(error) !== "DRIVE_PAUSED") throw error
+            }
           }
-          return
-        }
+          return Drive.resumeDrive({ driveId, userId })
+        })
+      } else {
+        resumeDrive(Date.now())
       }
-
       const coord = await getCurrentLocation()
-
       if (
-        !mountedRef.current ||
-        driveActionTokenRef.current !== actionToken ||
-        !coord
-      ) {
-        return
+        mountedRef.current && driveActionTokenRef.current === actionToken && coord
+      ) tick(coord, Date.now())
+    } catch (error) {
+      console.warn("[Drive] Resume was not confirmed.", error)
+      if (mountedRef.current && driveActionTokenRef.current === actionToken) {
+        setLocationError("Resume was not confirmed. Native drive state is being refreshed.")
       }
-
-      tick(coord, Date.now())
     } finally {
-      if (
-        mountedRef.current &&
-        driveActionTokenRef.current === actionToken
-      ) {
+      if (mountedRef.current && driveActionTokenRef.current === actionToken) {
         setIsStartingDrive(false)
       }
     }
@@ -1066,51 +1041,30 @@ function ActiveDriveContent({
 
   const pauseCurrentDrive = async () => {
     if (isStartingDrive) return
-
-    const actionToken = driveActionTokenRef.current + 1
-    driveActionTokenRef.current = actionToken
+    const actionToken = ++driveActionTokenRef.current
     setIsStartingDrive(true)
+    setShowStopConfirm(false)
+    setLocationError(null)
 
     try {
-      const now = Date.now()
-
-      tick(undefined, now)
-      pauseDrive(now)
-
-      setShowStopConfirm(false)
-
-      if (driveId) {
-        try {
-          await Drive.pauseDrive({
-            driveId,
-            userId: requireNativeDriveUserId(),
-          })
-        } catch (error) {
-          console.warn("[Drive] Native pauseDrive failed:", error)
-
-          // Native tracking never actually paused â€” roll the JS store
-          // back to running rather than showing a "paused" UI that
-          // doesn't match what's actually being recorded. This slightly
-          // inflates the JS-side pausedMs by the round-trip time, but
-          // that's harmless: the saved drive's duration comes from the
-          // native FinalizedDrive result at stopDrive(), not from this
-          // local approximation.
-          if (
-            mountedRef.current &&
-            driveActionTokenRef.current === actionToken
-          ) {
-            resumeDrive(Date.now())
-            setLocationError(
-              "Pause could not be confirmed with the tracking service. Drive is still recording."
-            )
-          }
-        }
+      if (Capacitor.isNativePlatform()) {
+        if (!driveId) throw new Error("No native drive is bound.")
+        await runNativeDriveCommand(() => Drive.pauseDrive({
+          driveId,
+          userId: requireNativeDriveUserId(),
+        }))
+      } else {
+        const now = Date.now()
+        tick(undefined, now)
+        pauseDrive(now)
+      }
+    } catch (error) {
+      console.warn("[Drive] Pause was not confirmed.", error)
+      if (mountedRef.current && driveActionTokenRef.current === actionToken) {
+        setLocationError("Pause was not confirmed. Native drive state is being refreshed.")
       }
     } finally {
-      if (
-        mountedRef.current &&
-        driveActionTokenRef.current === actionToken
-      ) {
+      if (mountedRef.current && driveActionTokenRef.current === actionToken) {
         setIsStartingDrive(false)
       }
     }
@@ -1132,49 +1086,40 @@ function ActiveDriveContent({
     void startNewDrive()
   }
 
-  const handleStopRequest = () => {
+  const handleStopRequest = async () => {
     if (saveDisabled || isPreparingStop || isStartingDrive) return
-
     driveActionTokenRef.current += 1
     setIsStartingDrive(false)
     setIsMaximized(false)
-
     wasRunningBeforeStopRef.current = session.isRunning
     setShowStopConfirm(true)
     setIsPreparingStop(true)
 
-    const stopRequestedAt = Date.now()
-    const activeSession = useActiveDriveStore.getState().session
-
-    if (activeSession.isRunning) {
-      tick(undefined, stopRequestedAt)
-      pauseDrive(stopRequestedAt)
-
-
-      if (driveId) {
-        // Not rolled back on failure here â€” handleSaveDrive() below sends
-        // ACTION_STOP directly regardless of whether this pause succeeded,
-        // so native recording still terminates correctly. Just surface
-        // that the pause confirmation itself didn't reach the service.
-        Promise.resolve().then(() => Drive.pauseDrive({
-          driveId,
-          userId: requireNativeDriveUserId(),
-        })).catch((error) => {
-          console.warn("[Drive] Native pauseDrive failed:", error)
-          if (mountedRef.current) {
-            setLocationError(
-              "Pause could not be confirmed with the tracking service, but the drive is still being recorded."
-            )
+    try {
+      const activeSession = useActiveDriveStore.getState().session
+      if (activeSession.isRunning) {
+        if (Capacitor.isNativePlatform() && driveId) {
+          try {
+            await runNativeDriveCommand(() => Drive.pauseDrive({
+              driveId,
+              userId: requireNativeDriveUserId(),
+            }))
+          } catch (error) {
+            console.warn("[Drive] Pause before Stop was not confirmed.", error)
+            if (mountedRef.current) {
+              setLocationError("Pause was not confirmed. Stop will request native finalization.")
+            }
           }
-        })
+        } else if (!Capacitor.isNativePlatform()) {
+          const now = Date.now()
+          tick(undefined, now)
+          pauseDrive(now)
+        }
       }
+      await createFrozenSnapshot()
+    } finally {
+      if (mountedRef.current) setIsPreparingStop(false)
     }
-
-    void createFrozenSnapshot().finally(() => {
-      if (mountedRef.current) {
-        setIsPreparingStop(false)
-      }
-    })
   }
 
   const handleCancelStop = () => {
@@ -1208,14 +1153,14 @@ function ActiveDriveContent({
 
       let finalizedDrive: DriveEntry | null = null
 
-      if (driveId) {
+      const saveUserId = auth.currentUser?.uid ?? null
+      if (Capacitor.isNativePlatform() && driveId) {
         try {
-          const nativeResult = await Drive.stopDrive({
+          const freshSession = useActiveDriveStore.getState().session
+          const nativeResult = await runNativeDriveCommand(() => Drive.stopDrive({
             driveId,
             userId: requireNativeDriveUserId(),
-          })
-
-          const freshSession = useActiveDriveStore.getState().session
+          }))
 
           finalizedDrive = mapFinalizedDriveToEntry(nativeResult, {
             weather: freshSession.weather,
@@ -1247,6 +1192,9 @@ function ActiveDriveContent({
         return
       }
 
+      if (!mountedRef.current || (auth.currentUser?.uid ?? null) !== saveUserId) {
+        return
+      }
       saveDrive(driveToSave)
       setCurrentDrive(driveToSave)
 
@@ -1272,7 +1220,9 @@ function ActiveDriveContent({
   }
 
   const solarVerificationText =
-    session.solarStatus === "verified"
+    Capacitor.isNativePlatform()
+      ? "Day/night estimates; native classification is confirmed when saved."
+      : session.solarStatus === "verified"
       ? "Lighting calculated from local sunrise and sunset"
       : "Solar verification pending"
 
@@ -1280,7 +1230,7 @@ function ActiveDriveContent({
     <DriveDashboard
       currentSpeed={currentSpeed}
       gpsHeading={session.lastCoord?.heading ?? null}
-      liveMiles={session.liveMiles}
+      liveMiles={displayedMiles}
       outsideTempF={session.outsideTempF}
       formattedTimer={formattedElapsed}
       isNightMode={isNight}
@@ -1476,7 +1426,7 @@ function ActiveDriveContent({
                   Distance
                 </p>
                 <p className="whitespace-nowrap text-xl font-black tabular-nums leading-tight">
-                  {safeNumber(session.liveMiles).toFixed(1)}
+                  {displayedMiles === null ? "—" : safeNumber(displayedMiles).toFixed(1)}
                   <span className="ml-1 text-xs font-bold text-[#0A1E5E]/55">
                     mi
                   </span>
@@ -1562,13 +1512,13 @@ function ActiveDriveContent({
               </div>
             </div>
 
-            {locationError && (
+            {displayedError && (
               <div className="mt-3 rounded-xl border-2 border-red-300 bg-red-50 px-3 py-2.5 text-left">
                 <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-red-600">
                   Location Issue
                 </p>
                 <p className="mt-0.5 text-xs font-medium text-red-700">
-                  {locationError}
+                  {displayedError}
                 </p>
               </div>
             )}

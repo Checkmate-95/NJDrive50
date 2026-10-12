@@ -11,6 +11,7 @@ import { onAuthStateChanged } from "firebase/auth"
 import { auth } from "./firebase"
 import { Capacitor } from "@capacitor/core"
 import Drive from "./native/drive"
+import { startNativeDriveSync, stopNativeDriveSync } from "./native/nativeDriveSync"
 import { startupController } from "../core/startupController"
 import AppShell from "./layout/AppShell"
 import ErrorBoundary from "./components/ErrorBoundary"
@@ -195,6 +196,7 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       const myCallId = ++authCallIdRef.current
+      stopNativeDriveSync()
       const userId = user?.uid ?? null
       setAuthUser(user)
       setAuthReady(false)
@@ -233,12 +235,7 @@ export default function App() {
           try {
             const native = await Drive.getLiveStats({ userId: user.uid })
             if (myCallId !== authCallIdRef.current) return
-            const store = useActiveDriveStore.getState()
-            if (!native.driveId || store.session.driveId !== native.driveId) {
-              resetActiveDriveStore()
-            } else if (native.state !== "ACTIVE") {
-              store.pauseDrive(Date.now())
-            }
+            useActiveDriveStore.getState().applyNativeStats(native, user.uid)
           } catch (error) {
             if (myCallId !== authCallIdRef.current) return
             console.warn("[Drive] Saved UI session could not be reconciled.", error)
@@ -256,6 +253,7 @@ export default function App() {
         if (myCallId !== authCallIdRef.current) return
 
         lastAuthUidRef.current = user.uid
+        startNativeDriveSync(user.uid)
         startupController(user)
         setAuthReady(true)
       } catch (error) {
@@ -269,6 +267,7 @@ export default function App() {
 
     return () => {
       unsubscribe()
+      stopNativeDriveSync()
       ++authCallIdRef.current
     }
   }, [setScreen, authRetry])

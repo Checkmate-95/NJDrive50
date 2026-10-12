@@ -2,6 +2,9 @@
 
 
 import { App as CapacitorApp } from "@capacitor/app"
+import { Capacitor } from "@capacitor/core"
+import { auth } from "../firebase"
+import type { NativeDriveLiveStats } from "../native/drive"
 import { create } from "zustand"
 import { createJSONStorage, persist } from "zustand/middleware"
 import {
@@ -61,7 +64,7 @@ export type ActiveDriveSession = {
   liveMiles: number
   currentSpeed: number
   // Timestamp of the last tick where a speed value was actually derived
-  // (from native GPS speed or the manual haversine/time-delta fallback) —
+  // (from native GPS speed or the manual haversine/time-delta fallback) â€”
   // not merely the last time a coordinate arrived. Used to detect when
   // coordinates keep arriving but none of them yield a usable speed, so
   // currentSpeed can be reset instead of staying stuck at a stale value.
@@ -79,6 +82,17 @@ type StartDriveOptions = {
 
 type ActiveDriveStore = {
   session: ActiveDriveSession
+
+  // Read-time native evidence is process-local and never persisted.
+  nativeStats: NativeDriveLiveStats | null
+  nativeReceivedAtPerformanceMs: number | null
+  nativeReadError: string | null
+  nativeCommandCount: number
+  applyNativeStats: (stats: NativeDriveLiveStats, userId: string) => void
+  setNativeReadError: (message: string | null) => void
+  beginNativeCommand: () => void
+  endNativeCommand: () => void
+  getActiveDurationMs: () => number | null
 
 
   hardReset: () => void
@@ -137,6 +151,11 @@ const STORAGE_KEY = "njdrive50_active_drive"
 const MAX_ROUTE_POINTS = 500
 const EARTH_RADIUS_MILES = 3958.7613
 const GLOBAL_TICK_MS = 1_000
+const NATIVE_EXTRAPOLATION_LIMIT_MS = 10 * 60 * 1_000
+
+function monotonicNow(): number {
+  return typeof performance !== "undefined" ? performance.now() : 0
+}
 const MIN_MOVEMENT_MILES = 0.01
 const MAX_SINGLE_POINT_JUMP_MILES = 2
 
@@ -146,7 +165,7 @@ const MIN_SPEED_SAMPLE_MS = 1_000
 const MAX_SPEED_SAMPLE_MS = 15_000
 const MAX_REASONABLE_SPEED_MPH = 120
 // No coordinate at all arrived for this long (poll failed/was skipped
-// entirely) — zero out speed. See tick()'s "else" branch.
+// entirely) â€” zero out speed. See tick()'s "else" branch.
 const SPEED_STALE_AFTER_MS = 15_000
 // Coordinates ARE arriving, but neither native GPS speed nor the manual
 // distance/time fallback could produce a value from them (e.g. the device
@@ -156,7 +175,7 @@ const SPEED_STALE_AFTER_MS = 15_000
 const SPEED_UNAVAILABLE_STALE_MS = 5_000
 // Suppress only near-zero GPS drift while parked.
 // A 4 mph cutoff visibly delays movement at launch and hides real low-speed
-// deceleration. Keep genuine 1–3 mph movement visible.
+// deceleration. Keep genuine 1â€“3 mph movement visible.
 const PARKED_SPEED_THRESHOLD_MPH = 1.2
 const TINY_MOVEMENT_MILES = 0.001
 
@@ -380,7 +399,7 @@ function normalizeSession(value: unknown): ActiveDriveSession {
 
     startCoord: normalizeRouteCoord(raw.startCoord),
     lastCoord: normalizeRouteCoord(raw.lastCoord),
-    // routeTrail is intentionally NOT restored from persisted storage —
+    // routeTrail is intentionally NOT restored from persisted storage â€”
     // see partialize() below for why it's excluded from disk entirely.
     routeTrail: normalizeRouteTrail(raw.routeTrail),
   }
@@ -439,7 +458,7 @@ function flushSessionToNow(
   const totalElapsedMs = now - session.startTime - session.pausedMs
 
 
-  if (totalElapsedMs > MAX_DRIVE_DURATION_MS) {
+  if (!Capacitor.isNativePlatform() && totalElapsedMs > MAX_DRIVE_DURATION_MS) {
     return {
       ...session,
       isRunning: false,
@@ -631,11 +650,86 @@ export const useActiveDriveStore = create<ActiveDriveStore>()(
   persist(
     (set, get) => ({
       session: createInitialSession(),
+      nativeStats: null,
+      nativeReceivedAtPerformanceMs: null,
+      nativeReadError: null,
+      nativeCommandCount: 0,
+
+      beginNativeCommand: () => set((state) => ({
+        nativeCommandCount: state.nativeCommandCount + 1,
+      })),
+      endNativeCommand: () => set((state) => ({
+        nativeCommandCount: Math.max(0, state.nativeCommandCount - 1),
+      })),
+      setNativeReadError: (nativeReadError) => set({ nativeReadError }),
+
+      applyNativeStats: (stats, userId) => {
+        if (!Capacitor.isNativePlatform() || auth.currentUser?.uid !== userId) return
+        const current = get()
+        if (current.nativeCommandCount > 0) return
+        if (
+          current.nativeStats?.processEpoch === stats.processEpoch &&
+          stats.sequence < current.nativeStats.sequence
+        ) return
+
+        const sameDrive = !!stats.driveId && current.session.driveId === stats.driveId
+        const baseline = sameDrive ? current.session : createInitialSession()
+        const running = stats.state === "ACTIVE"
+        const managed = stats.state !== "NONE"
+        const distance = stats.distanceMeters
+        set({
+          nativeStats: stats,
+          nativeReceivedAtPerformanceMs: monotonicNow(),
+          nativeReadError: null,
+          session: {
+            ...baseline,
+            isActive: managed,
+            isRunning: running,
+            driveId: stats.driveId,
+            startTime: stats.startedAtMs,
+            liveMiles: typeof distance === "number" && Number.isFinite(distance)
+              ? Math.max(0, distance) / 1609.344
+              : baseline.liveMiles,
+            currentSpeed: running ? baseline.currentSpeed : 0,
+          },
+        })
+        if (running) get().startGlobalTick()
+        else get().stopGlobalTick()
+      },
+
+      getActiveDurationMs: () => {
+        const state = get()
+        const native = state.nativeStats
+        if (Capacitor.isNativePlatform() && native) {
+          if (native.activeDurationMs === null) return null
+          const base = Math.max(0, Math.min(MAX_DRIVE_DURATION_MS, native.activeDurationMs))
+          if (
+            !native.activeDurationRunning || native.state !== "ACTIVE" ||
+            native.durationExtrapolationCapped ||
+            state.nativeReceivedAtPerformanceMs === null
+          ) return base
+          const elapsed = Math.max(0, monotonicNow() - state.nativeReceivedAtPerformanceMs)
+          const allowance = Math.max(
+            0, NATIVE_EXTRAPOLATION_LIMIT_MS - (native.snapshotAgeMs ?? 0)
+          )
+          return Math.min(MAX_DRIVE_DURATION_MS, base + Math.min(elapsed, allowance))
+        }
+        const session = state.session
+        const base = session.dayMs + session.nightMs + session.unverifiedMs
+        return session.isActive && session.isRunning && session.lastTickAt !== null
+          ? base + Math.max(0, Date.now() - session.lastTickAt)
+          : base
+      },
 
 
       hardReset: () => {
         get().stopGlobalTick()
-        set({ session: createInitialSession() })
+        set({
+          session: createInitialSession(),
+          nativeStats: null,
+          nativeReceivedAtPerformanceMs: null,
+          nativeReadError: null,
+        })
       },
 
 
@@ -824,7 +918,7 @@ export const useActiveDriveStore = create<ActiveDriveStore>()(
               const deltaMiles = haversineMiles(priorCoord, finalCoord)
 
 
-              if (shouldCountDistance(deltaMiles)) {
+              if (!Capacitor.isNativePlatform() && shouldCountDistance(deltaMiles)) {
                 liveMiles += deltaMiles
               }
             }
@@ -914,7 +1008,7 @@ export const useActiveDriveStore = create<ActiveDriveStore>()(
     const deltaMiles = haversineMiles(lastCoord, incomingCoord)
 
 
-    if (shouldCountDistance(deltaMiles)) {
+    if (!Capacitor.isNativePlatform() && shouldCountDistance(deltaMiles)) {
       liveMiles += deltaMiles
     }
 
@@ -943,10 +1037,10 @@ export const useActiveDriveStore = create<ActiveDriveStore>()(
       // device's GPS chip, independent of the position fix math. A real
       // example where these two diverge: driving through a tight turn or
       // roundabout, where actual distance traveled is real but the
-      // straight-line haversine delta between two fixes can be small —
+      // straight-line haversine delta between two fixes can be small â€”
       // the car is genuinely moving, GPS speed correctly reflects that,
       // but this position-delta heuristic would wrongly zero it out.
-      // isPoorAccuracy and isLowSpeed still apply regardless of source —
+      // isPoorAccuracy and isLowSpeed still apply regardless of source â€”
       // those check accuracy and the resulting speed value itself, not
       // position delta, so they're valid universal guards.
       const shouldForceParkedSpeedToZero =
@@ -965,9 +1059,9 @@ export const useActiveDriveStore = create<ActiveDriveStore>()(
       // device omitted position.coords.speed for this fix, or the gap
       // between fixes fell outside calculateManualSpeedMph's 1-15s
       // window). Previously currentSpeed was left completely untouched
-      // in this case — this branch didn't exist, and the "no coord at
+      // in this case â€” this branch didn't exist, and the "no coord at
       // all" staleness check below never applies when a coord DID
-      // arrive — so a stale nonzero reading could persist indefinitely
+      // arrive â€” so a stale nonzero reading could persist indefinitely
       // as long as some coord kept arriving each poll, even if none of
       // them yielded a usable speed. Only zero out after a short window
       // so one isolated missing-speed sample doesn't cause visible
@@ -996,7 +1090,7 @@ export const useActiveDriveStore = create<ActiveDriveStore>()(
       // Same staleness guard as above, applied here for symmetry: this
       // branch runs when there's no lastCoord to derive a manual fallback
       // from (typically the very first coord of a fresh drive, where
-      // currentSpeed already starts at 0 from createInitialSession() —
+      // currentSpeed already starts at 0 from createInitialSession() â€”
       // but keeping this check here too guards against any future path
       // that could clear lastCoord while leaving currentSpeed nonzero).
       currentSpeed = 0
@@ -1108,28 +1202,7 @@ export const useActiveDriveStore = create<ActiveDriveStore>()(
       },
 
 
-      getElapsedSeconds: () => {
-        const session = get().session
-
-
-        const accumulatedMs =
-          session.dayMs + session.nightMs + session.unverifiedMs
-
-
-        if (
-          !session.isActive ||
-          !session.isRunning ||
-          session.lastTickAt === null
-        ) {
-          return Math.floor(accumulatedMs / 1_000)
-        }
-
-
-        return Math.floor(
-          (accumulatedMs + Math.max(0, Date.now() - session.lastTickAt)) /
-            1_000
-        )
-      },
+      getElapsedSeconds: () => Math.floor((get().getActiveDurationMs() ?? 0) / 1_000),
 
 
       getDayNightSeconds: () => {
@@ -1174,7 +1247,7 @@ export const useActiveDriveStore = create<ActiveDriveStore>()(
 
 
         // Increment generation so a listener registration promise that
-        // resolves after a stop→start→stop cycle can detect it's stale
+        // resolves after a stopâ†’startâ†’stop cycle can detect it's stale
         // and clean itself up instead of leaking.
         const myGeneration = get()._tickGeneration + 1
         set({ _tickGeneration: myGeneration })
@@ -1210,7 +1283,7 @@ export const useActiveDriveStore = create<ActiveDriveStore>()(
         }).then((handle) => {
           // If the tick loop was stopped/restarted while this promise was
           // pending, or the generation has moved on, this listener is
-          // stale — remove it immediately rather than leaving it attached.
+          // stale â€” remove it immediately rather than leaving it attached.
           if (
             get()._tickInterval === null ||
             get()._tickGeneration !== myGeneration
@@ -1267,7 +1340,7 @@ export const useActiveDriveStore = create<ActiveDriveStore>()(
       // null via normalizeSession()) when the stored version differs from
       // this one. Without this bump, existing localStorage data from
       // before this field existed would be merged in as-is, leaving
-      // lastValidSpeedAt as `undefined` rather than `null` — and
+      // lastValidSpeedAt as `undefined` rather than `null` â€” and
       // `now - undefined` is NaN, which silently defeats the new
       // staleness check's comparison (NaN > threshold is always false)
       // for any drive resumed from old persisted state.
@@ -1278,7 +1351,7 @@ export const useActiveDriveStore = create<ActiveDriveStore>()(
           // Exclude the raw GPS breadcrumb trail from persisted storage.
           // Up to 500 precise lat/lng points sitting in plaintext
           // localStorage between app sessions is a real privacy exposure
-          // for a minor's driving data, and it isn't needed for resume —
+          // for a minor's driving data, and it isn't needed for resume â€”
           // DriveTrackingService.kt already writes the durable, final
           // point history to the app database via DrivePointEntity. Only
           // the single lastCoord/startCoord (needed to resume solar-mode
@@ -1295,7 +1368,10 @@ export const useActiveDriveStore = create<ActiveDriveStore>()(
         }
       },
       onRehydrateStorage: () => (state) => {
-        if (state?.session.isActive && state.session.isRunning) {
+        if (
+          !Capacitor.isNativePlatform() &&
+          state?.session.isActive && state.session.isRunning
+        ) {
           state.tick(undefined, Date.now())
           state.startGlobalTick()
         }

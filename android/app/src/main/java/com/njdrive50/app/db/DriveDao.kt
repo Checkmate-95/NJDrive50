@@ -1,5 +1,6 @@
 package com.njdrive50.app.db
 
+import android.database.Cursor
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -31,6 +32,30 @@ interface DriveDao {
         WHERE driveId = :driveId
     """)
     suspend fun getLastPointTimestamp(driveId: String): Long?
+
+    @Query("""
+        SELECT COUNT(*) FROM drive_points
+        WHERE driveId = :driveId
+    """)
+    suspend fun getPointCountForDrive(driveId: String): Long
+
+    /**
+     * Ordered, valid map coordinates without creating an entity list.
+     *
+     * This is a blocking query. Open, read, and close the cursor on the
+     * Room transaction context used by the route reader, off Main.
+     * The caller must close it with use {}.
+     * Filtering affects the map preview only; raw GPS rows are retained.
+     */
+    @Query("""
+        SELECT id, timestampMs, latitude, longitude
+        FROM drive_points
+        WHERE driveId = :driveId
+          AND latitude BETWEEN -90.0 AND 90.0
+          AND longitude BETWEEN -180.0 AND 180.0
+        ORDER BY timestampMs ASC, id ASC
+    """)
+    fun getRouteCursor(driveId: String): Cursor
 
     @Query("DELETE FROM drive_points WHERE driveId = :driveId")
     suspend fun deletePointsForDrive(driveId: String)

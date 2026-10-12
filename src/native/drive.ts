@@ -91,6 +91,7 @@ export function getDriveErrorCode(error: unknown): string | null {
 // After these rejections the native command may still have completed.
 // Read native state (getLiveStats) and reconcile; do not save a separate
 // JavaScript fallback drive.
+// A false result does not prove that native state was unchanged.
 export function isDriveOutcomeUncertain(error: unknown): boolean {
   const code = getDriveErrorCode(error)
   return code === 'COMMAND_TIMEOUT' || code === 'COMMAND_OUTCOME_UNKNOWN'
@@ -158,6 +159,42 @@ export interface NativeDriveLiveStats {
   recoveryDecision: NativeRecoveryDecision | null
 }
 
+export interface NativeDriveRouteCoord {
+  lat: number
+  lng: number
+  timestampMs: number
+
+  // True for the first point and when a recorded GPS gap over
+  // 60 seconds occurs before this sampled point.
+  // Start a new map line here; do not connect to the previous point.
+  breakBefore: boolean
+}
+
+export interface GetDriveRouteOptions {
+  driveId: string
+
+  // Integer from 2 through 2000. Defaults to 1000.
+  maxPoints?: number
+}
+
+export interface NativeDriveRoute {
+  driveId: string
+
+  // All stored raw GPS rows, including invalid map coordinates.
+  pointCount: number
+
+  // Rows with latitude and longitude in the valid coordinate ranges.
+  validPointCount: number
+
+  // Number of coordinates returned in this preview.
+  returnedPointCount: number
+  downsampled: boolean
+
+  // Ordered display coordinates. First and last valid points are kept.
+  // Do not use this sampled preview to calculate mileage or drive hours.
+  routeCoords: NativeDriveRouteCoord[]
+}
+
 export interface NativeDrivePlugin {
   // Resolves after Android accepts the location subscription.
   // This does not guarantee that a GPS fix has arrived.
@@ -182,6 +219,9 @@ export interface NativeDrivePlugin {
 
   // Read-only. Does not restart recording or finalize saved drives.
   getLiveStats(): Promise<NativeDriveLiveStats>
+
+  // Read-only preview for an active or saved native drive.
+  getDriveRoute(options: GetDriveRouteOptions): Promise<NativeDriveRoute>
 
   getDriveById(options: {
     driveId: string

@@ -396,6 +396,98 @@ class DrivePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun getDriveRoute(call: PluginCall) {
+        val driveId = requiredDriveId(call) ?: return
+
+        if (destroyed) {
+            call.reject("Drive plugin is unavailable.", "PLUGIN_UNAVAILABLE")
+            return
+        }
+
+        val rawMaxPoints = call.data.opt("maxPoints")
+        val maxPoints = if (
+            rawMaxPoints == null || rawMaxPoints == JSONObject.NULL
+        ) {
+            DriveRouteReader.DEFAULT_MAX_POINTS
+        } else {
+            val numericValue = (rawMaxPoints as? Number)?.toDouble()
+
+            if (
+                numericValue == null ||
+                !numericValue.isFinite() ||
+                numericValue < 2.0 ||
+                numericValue > DriveRouteReader.HARD_MAX_POINTS.toDouble() ||
+                numericValue != numericValue.toInt().toDouble()
+            ) {
+                call.reject(
+                    "maxPoints must be an integer between 2 and " +
+                        DriveRouteReader.HARD_MAX_POINTS + ".",
+                    "INVALID_ARGUMENT"
+                )
+                return
+            }
+
+            numericValue.toInt()
+        }
+
+        scope.launch {
+            try {
+                val preview = DriveRouteReader.read(
+                    database = DriveDatabase.getInstance(context),
+                    driveId = driveId,
+                    maxPoints = maxPoints
+                )
+
+                val coordinates = org.json.JSONArray()
+
+                for (point in preview.routeCoords) {
+                    coordinates.put(
+                        JSObject().apply {
+                            put("lat", point.lat)
+                            put("lng", point.lng)
+                            put("timestampMs", point.timestampMs)
+                            put("breakBefore", point.breakBefore)
+                        }
+                    )
+                }
+
+                call.resolve(
+                    JSObject().apply {
+                        put("driveId", preview.driveId)
+                        put("pointCount", preview.pointCount)
+                        put("validPointCount", preview.validPointCount)
+                        put("returnedPointCount", preview.returnedPointCount)
+                        put("downsampled", preview.downsampled)
+                        put("routeCoords", coordinates)
+                    }
+                )
+            } catch (cancelled: CancellationException) {
+                call.reject(
+                    "Route read was interrupted.",
+                    "READ_INTERRUPTED"
+                )
+                throw cancelled
+            } catch (missing: DriveRouteReader.DriveNotFoundException) {
+                call.reject(
+                    "No native drive record exists for this drive.",
+                    "DRIVE_NOT_FOUND"
+                )
+            } catch (invalid: IllegalArgumentException) {
+                call.reject(
+                    invalid.message ?: "Invalid route request.",
+                    "INVALID_ARGUMENT"
+                )
+            } catch (error: Exception) {
+                Log.e(TAG, "Native route read failed.", error)
+                call.reject(
+                    "Native route could not be read.",
+                    "READ_FAILED"
+                )
+            }
+        }
+    }
+
+    @PluginMethod
     fun getDriveById(call: PluginCall) {
         val driveId = requiredDriveId(call) ?: return
 

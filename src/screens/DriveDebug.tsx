@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import Drive from '../native/drive'
 import type { FinalizedDrive } from '../native/drive'
+import { auth } from '../firebase'
 
 function generateDriveId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -12,6 +13,12 @@ function generateDriveId(): string {
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message) return err.message
   return fallback
+}
+
+function requireUserId(): string {
+  const userId = auth.currentUser?.uid
+  if (!userId) throw new Error('Sign in before starting or stopping a native drive.')
+  return userId
 }
 
 export default function DriveDebug() {
@@ -37,7 +44,7 @@ export default function DriveDebug() {
     setIsWorking(true)
 
     try {
-      const started = await Drive.startDrive({ driveId: id })
+      const started = await Drive.startDrive({ driveId: id, userId: requireUserId() })
       setDriveId(started.driveId)
       startedAtRef.current = Date.now()
       setElapsedSec(0)
@@ -68,7 +75,7 @@ export default function DriveDebug() {
     }
 
     try {
-      const finalized = await Drive.stopDrive({ driveId })
+      const finalized = await Drive.stopDrive({ driveId, userId: requireUserId() })
       setResult(finalized)
       console.log('Finalized drive:', finalized)
     } catch (err: unknown) {
@@ -102,7 +109,7 @@ export default function DriveDebug() {
       </button>
 
       {isWorking && <p>Working...</p>}
-      {driveId && !result && <p>Drive ID: {driveId} — elapsed: {elapsedSec}s</p>}
+      {driveId && !result && <p>Drive ID: {driveId} â€” elapsed: {elapsedSec}s</p>}
       {error && <p style={{ color: 'red' }}>Error: {error}</p>}
 
       {result && (

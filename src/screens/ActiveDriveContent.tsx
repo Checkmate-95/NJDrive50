@@ -13,6 +13,7 @@ import { Geolocation } from "@capacitor/geolocation"
 import BackgroundLocationDisclosure from "../components/BackgroundLocationDisclosure"
 import { fetchWeather } from "../services/weather"
 import Drive from "../native/drive"
+import { auth } from "../firebase"
 import type { FinalizedDrive } from "../native/drive"
 import { createPortal } from "react-dom"
 
@@ -41,6 +42,14 @@ type ActiveDriveContentProps = {
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "")
 const ROUTE_TIMEOUT_MS = 8_000
+function requireNativeDriveUserId(): string {
+  const userId = auth.currentUser?.uid
+  if (!userId) {
+    throw new Error("Sign in before starting or changing a native drive.")
+  }
+  return userId
+}
+
 function safeNumber(value: unknown): number {
   const numberValue = Number(value)
   return Number.isFinite(numberValue) ? numberValue : 0
@@ -922,6 +931,7 @@ function ActiveDriveContent({
     setIsStartingDrive(true)
 
     try {
+      if (Capacitor.isNativePlatform()) requireNativeDriveUserId()
       const now = Date.now()
       const newDriveId = makeDriveId()
       startDrive(now, null, { driveId: newDriveId })
@@ -932,7 +942,10 @@ function ActiveDriveContent({
       // Native tracking is fire-and-forget from the UI's perspective â€” it
       // runs independently of whatever happens to this JS poll below.
       try {
-        await Drive.startDrive({ driveId: newDriveId })
+        await Drive.startDrive({
+          driveId: newDriveId,
+          userId: requireNativeDriveUserId(),
+        })
       } catch (error) {
         console.warn("[Drive] Native startDrive failed:", error)
       }
@@ -1007,7 +1020,10 @@ function ActiveDriveContent({
 
       if (driveId) {
         try {
-          await Drive.resumeDrive({ driveId })
+          await Drive.resumeDrive({
+            driveId,
+            userId: requireNativeDriveUserId(),
+          })
         } catch (error) {
           console.warn("[Drive] Native resumeDrive failed:", error)
 
@@ -1065,7 +1081,10 @@ function ActiveDriveContent({
 
       if (driveId) {
         try {
-          await Drive.pauseDrive({ driveId })
+          await Drive.pauseDrive({
+            driveId,
+            userId: requireNativeDriveUserId(),
+          })
         } catch (error) {
           console.warn("[Drive] Native pauseDrive failed:", error)
 
@@ -1137,7 +1156,10 @@ function ActiveDriveContent({
         // ACTION_STOP directly regardless of whether this pause succeeded,
         // so native recording still terminates correctly. Just surface
         // that the pause confirmation itself didn't reach the service.
-        Drive.pauseDrive({ driveId }).catch((error) => {
+        Promise.resolve().then(() => Drive.pauseDrive({
+          driveId,
+          userId: requireNativeDriveUserId(),
+        })).catch((error) => {
           console.warn("[Drive] Native pauseDrive failed:", error)
           if (mountedRef.current) {
             setLocationError(
@@ -1188,7 +1210,10 @@ function ActiveDriveContent({
 
       if (driveId) {
         try {
-          const nativeResult = await Drive.stopDrive({ driveId })
+          const nativeResult = await Drive.stopDrive({
+            driveId,
+            userId: requireNativeDriveUserId(),
+          })
 
           const freshSession = useActiveDriveStore.getState().session
 
@@ -1199,11 +1224,18 @@ function ActiveDriveContent({
             liveMiles: freshSession.liveMiles,
           })
         } catch (error) {
-          console.warn(
-            "[Drive] Native stopDrive failed, falling back to JS snapshot:",
-            error
-          )
+          console.warn("[Drive] Native stopDrive was not confirmed:", error)
+          if (Capacitor.isNativePlatform()) {
+            throw error
+          }
         }
+      }
+
+      if (Capacitor.isNativePlatform() && !finalizedDrive) {
+        setLocationError(
+          "Native drive finalization has not been confirmed. Keep this drive open and try again."
+        )
+        return
       }
 
       const driveToSave = finalizedDrive ?? fallbackSnapshot
@@ -1225,7 +1257,7 @@ function ActiveDriveContent({
     } catch (error) {
       console.error("[ActiveDrive] Save failed:", error)
       setLocationError(
-        "Drive save failed. Please try again before closing the app."
+        "Drive save was not confirmed. The native drive may still be recording or finalized. Keep this drive open and try again."
       )
     } finally {
       if (mountedRef.current) {

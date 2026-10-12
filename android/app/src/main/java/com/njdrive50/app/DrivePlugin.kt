@@ -222,6 +222,7 @@ class DrivePlugin : Plugin() {
     @PluginMethod
     fun startDrive(call: PluginCall) {
         val driveId = requiredDriveId(call) ?: return
+        val userId = requiredUserId(call) ?: return
 
         if (destroyed) {
             call.reject("Drive plugin is unavailable.", "PLUGIN_UNAVAILABLE")
@@ -242,6 +243,7 @@ class DrivePlugin : Plugin() {
         sendCommand(
             call = call,
             driveId = driveId,
+            userId = userId,
             action = DriveTrackingService.ACTION_START,
             expectedState = DriveCommandBridge.State.ACTIVE
         )
@@ -250,6 +252,7 @@ class DrivePlugin : Plugin() {
     @PermissionCallback
     private fun locationPermsCallback(call: PluginCall) {
         val driveId = requiredDriveId(call) ?: return
+        val userId = requiredUserId(call) ?: return
 
         if (!hasLocationPermission()) {
             call.reject(
@@ -262,6 +265,7 @@ class DrivePlugin : Plugin() {
         sendCommand(
             call = call,
             driveId = driveId,
+            userId = userId,
             action = DriveTrackingService.ACTION_START,
             expectedState = DriveCommandBridge.State.ACTIVE
         )
@@ -270,10 +274,12 @@ class DrivePlugin : Plugin() {
     @PluginMethod
     fun pauseDrive(call: PluginCall) {
         val driveId = requiredDriveId(call) ?: return
+        val userId = requiredUserId(call) ?: return
 
         sendCommand(
             call = call,
             driveId = driveId,
+            userId = userId,
             action = DriveTrackingService.ACTION_PAUSE,
             expectedState = DriveCommandBridge.State.PAUSED
         )
@@ -282,6 +288,7 @@ class DrivePlugin : Plugin() {
     @PluginMethod
     fun resumeDrive(call: PluginCall) {
         val driveId = requiredDriveId(call) ?: return
+        val userId = requiredUserId(call) ?: return
 
         if (!hasLocationPermission()) {
             call.reject(
@@ -294,6 +301,7 @@ class DrivePlugin : Plugin() {
         sendCommand(
             call = call,
             driveId = driveId,
+            userId = userId,
             action = DriveTrackingService.ACTION_RESUME,
             expectedState = DriveCommandBridge.State.ACTIVE
         )
@@ -302,10 +310,12 @@ class DrivePlugin : Plugin() {
     @PluginMethod
     fun stopDrive(call: PluginCall) {
         val driveId = requiredDriveId(call) ?: return
+        val userId = requiredUserId(call) ?: return
 
         sendCommand(
             call = call,
             driveId = driveId,
+            userId = userId,
             action = DriveTrackingService.ACTION_STOP,
             expectedState = DriveCommandBridge.State.FINALIZED
         )
@@ -314,6 +324,7 @@ class DrivePlugin : Plugin() {
     private fun sendCommand(
         call: PluginCall,
         driveId: String,
+        userId: String,
         action: String,
         expectedState: DriveCommandBridge.State
     ) {
@@ -345,16 +356,10 @@ class DrivePlugin : Plugin() {
                         request.requestId
                     )
 
-                    if (action == DriveTrackingService.ACTION_START) {
-                        call.getString("userId")
-                            ?.takeIf { it.isNotBlank() }
-                            ?.let { userId ->
-                                putExtra(
-                                    DriveTrackingService.EXTRA_USER_ID,
-                                    userId
-                                )
-                            }
-                    }
+                    putExtra(
+                        DriveTrackingService.EXTRA_USER_ID,
+                        userId
+                    )
                 }
 
                 val component = if (

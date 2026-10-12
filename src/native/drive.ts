@@ -30,9 +30,9 @@ export interface FinalizedDrive {
 export interface StartDriveOptions {
   driveId: string
 
-  // Firebase UID. Optional during integration so existing callers compile.
+  // Current authenticated Firebase UID.
   // Only a newly created native session receives this owner.
-  userId?: string
+  userId: string
 }
 
 export interface StartDriveResult {
@@ -54,7 +54,8 @@ export interface DeleteAllLocalDataResult {
   success: boolean
 }
 
-// The service can also return codes outside this list.
+// Codes the native plugin rejects with. The service can also send its own
+// code in a failed reply, so callers must handle codes outside this list.
 export type DriveRejectionCode =
   | 'AUTH_REQUIRED'
   | 'OWNER_UNKNOWN'
@@ -77,11 +78,14 @@ export type DriveRejectionCode =
   | 'DELETE_INTERRUPTED'
   | 'DELETE_FAILED'
 
+// Native rejections provide a message and usually a code.
+// Promise rejection values still need checking inside catch blocks.
 export interface DriveCommandError {
   code?: DriveRejectionCode | (string & {})
   message?: string
 }
 
+// Returns the native rejection code, or null when the value has none.
 export function getDriveErrorCode(error: unknown): string | null {
   if (typeof error === 'object' && error !== null && 'code' in error) {
     const code = (error as { code?: unknown }).code
@@ -90,8 +94,9 @@ export function getDriveErrorCode(error: unknown): string | null {
   return null
 }
 
-// These outcomes require native reconciliation.
-// Do not save a separate JavaScript fallback drive.
+// After these rejections the native command may still have completed.
+// Read native state (getLiveStats) and reconcile; do not save a separate
+// JavaScript fallback drive.
 // A false result does not prove that native state was unchanged.
 export function isDriveOutcomeUncertain(error: unknown): boolean {
   const code = getDriveErrorCode(error)
@@ -155,7 +160,8 @@ export interface NativeDriveLiveStats {
 
   reconciliationRequired: boolean
 
-  // Advice only. getLiveStats does not perform recovery actions.
+  // Advice from existing recovery rules, never an action performed
+  // by getLiveStats.
   recoveryDecision: NativeRecoveryDecision | null
 }
 
@@ -166,7 +172,7 @@ export interface NativeDriveRouteCoord {
 
   // True for the first point and when a recorded GPS gap over
   // 60 seconds occurs before this sampled point.
-  // Start a new map line here.
+  // Start a new map line here; do not connect to the previous point.
   breakBefore: boolean
 }
 
@@ -189,29 +195,32 @@ export interface NativeDriveRoute {
   // All stored raw GPS rows, including invalid map coordinates.
   pointCount: number
 
-  // Rows with latitude and longitude in valid coordinate ranges.
+  // Rows with latitude and longitude in the valid coordinate ranges.
   validPointCount: number
 
+  // Number of coordinates returned in this preview.
   returnedPointCount: number
   downsampled: boolean
 
-  // Ordered display coordinates with valid endpoints preserved.
-  // Do not calculate mileage or drive hours from this preview.
+  // Ordered display coordinates. First and last valid points are kept.
+  // Do not use this sampled preview to calculate mileage or drive hours.
   routeCoords: NativeDriveRouteCoord[]
 }
 
 export interface NativeNotificationPermissionStatus {
-  // Automatically treated as granted before Android 13.
+  // Runtime permission is automatically treated as granted before Android 13.
   display: 'granted' | 'denied'
 
-  // Also checks app notifications and the native notification channel.
+  // Also checks app notifications and the native drive notification channel.
+  // A granted runtime permission alone does not guarantee visibility.
   enabled: boolean
 }
 
 export interface NativeDrivePlugin {
+  // Read-only notification permission and visibility check.
   checkNotificationPermissions(): Promise<NativeNotificationPermissionStatus>
 
-  // Requests runtime permission when needed.
+  // Requests Android notification runtime permission when needed.
   // Does not start recording or change disabled notification settings.
   requestNotificationPermissions(): Promise<NativeNotificationPermissionStatus>
 
@@ -222,22 +231,27 @@ export interface NativeDrivePlugin {
   // Resolves after GPS is paused and pause metadata is saved.
   pauseDrive(options: {
     driveId: string
+    userId: string
   }): Promise<PauseDriveResult>
 
   // Resolves after pause metadata is saved and Android accepts
   // the resumed location subscription.
   resumeDrive(options: {
     driveId: string
+    userId: string
   }): Promise<ResumeDriveResult>
 
+  // Resolves with the native finalized record.
   // A timeout does not cancel finalization or prove failure.
   stopDrive(options: {
     driveId: string
+    userId: string
   }): Promise<FinalizedDrive>
 
-  // Read-only. Does not resume or finalize drives.
+  // Read-only. Does not restart recording or finalize saved drives.
   getLiveStats(options: NativeDriveReadOptions): Promise<NativeDriveLiveStats>
 
+  // Read-only preview for an active or saved native drive.
   getDriveRoute(options: GetDriveRouteOptions): Promise<NativeDriveRoute>
 
   getDriveById(options: NativeDriveReadOptions & {
@@ -247,8 +261,8 @@ export interface NativeDrivePlugin {
   deleteAllLocalData(): Promise<DeleteAllLocalDataResult>
 }
 
-// No web implementation is registered.
-// Guard native calls with Capacitor.isNativePlatform().
+// On the web build there is no native implementation, so every call
+// rejects. Guard calls with Capacitor.isNativePlatform().
 const Drive = registerPlugin<NativeDrivePlugin>('Drive')
 
 export default Drive

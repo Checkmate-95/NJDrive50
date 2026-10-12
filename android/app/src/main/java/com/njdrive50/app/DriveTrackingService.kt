@@ -109,7 +109,9 @@ class DriveTrackingService : Service() {
     private data class QueuedCommand(
         val command: Command,
         val startId: Int,
-        val requestId: String?
+        val requestId: String?,
+        val accountRequired: Boolean = false,
+        val userId: String? = null
     )
 
     private data class RecoverySnapshot(
@@ -199,7 +201,7 @@ class DriveTrackingService : Service() {
 
                 try {
                     val outcome: DriveCommandBridge.Outcome? =
-                        when (val command = queued.command) {
+                        authorizeAccountCommand(queued) ?: when (val command = queued.command) {
                             is Command.Start -> startDriveInternal(
                                 command.driveId,
                                 command.userId
@@ -315,6 +317,8 @@ class DriveTrackingService : Service() {
             ?.takeIf { it.isNotBlank() }
         val driveId = intent.getStringExtra(EXTRA_DRIVE_ID)
             ?.takeIf { it.isNotBlank() }
+        val userId = intent.getStringExtra(EXTRA_USER_ID)
+            ?.takeIf { it.isNotBlank() }
 
         when (intent.action) {
             ACTION_START -> {
@@ -339,11 +343,12 @@ class DriveTrackingService : Service() {
                     enqueue(
                         Command.Start(
                             driveId,
-                            intent.getStringExtra(EXTRA_USER_ID)
-                                ?.takeIf { it.isNotBlank() }
+                            userId
                         ),
                         startId,
-                        requestId
+                        requestId,
+                        accountRequired = true,
+                        userId = userId
                     )
                 }
             }
@@ -357,7 +362,11 @@ class DriveTrackingService : Service() {
                     )
                     enqueue(Command.Idle, startId)
                 } else {
-                    enqueue(Command.Stop(driveId), startId, requestId)
+                    enqueue(
+                        Command.Stop(driveId), startId, requestId,
+                        accountRequired = requestId != null,
+                        userId = userId
+                    )
                 }
             }
 
@@ -370,7 +379,11 @@ class DriveTrackingService : Service() {
                     )
                     enqueue(Command.Idle, startId)
                 } else {
-                    enqueue(Command.Pause(driveId), startId, requestId)
+                    enqueue(
+                        Command.Pause(driveId), startId, requestId,
+                        accountRequired = true,
+                        userId = userId
+                    )
                 }
             }
 
@@ -383,7 +396,11 @@ class DriveTrackingService : Service() {
                     )
                     enqueue(Command.Idle, startId)
                 } else {
-                    enqueue(Command.Resume(driveId), startId, requestId)
+                    enqueue(
+                        Command.Resume(driveId), startId, requestId,
+                        accountRequired = true,
+                        userId = userId
+                    )
                 }
             }
 
@@ -403,7 +420,9 @@ class DriveTrackingService : Service() {
     private fun enqueue(
         command: Command,
         startId: Int = latestStartId,
-        requestId: String? = null
+        requestId: String? = null,
+        accountRequired: Boolean = false,
+        userId: String? = null
     ) {
         if (isDestroying) {
             DriveCommandBridge.fail(
@@ -416,7 +435,7 @@ class DriveTrackingService : Service() {
 
         if (
             commands.trySend(
-                QueuedCommand(command, startId, requestId)
+                QueuedCommand(command, startId, requestId, accountRequired, userId)
             ).isFailure
         ) {
             Log.e(TAG, "Could not queue service command.")
@@ -426,6 +445,72 @@ class DriveTrackingService : Service() {
                 "Recording command could not be queued."
             )
         }
+    }
+
+    /** Account rejections are outcomes, not recording failures. */
+    private suspend fun authorizeAccountCommand(
+        queued: QueuedCommand
+    ): DriveCommandBridge.Outcome? {
+        if (!queued.accountRequired) return null
+
+        val driveId = when (val command = queued.command) {
+            is Command.Start -> command.driveId
+            is Command.Stop -> command.driveId
+            is Command.Pause -> command.driveId
+            is Command.Resume -> command.driveId
+            else -> return null
+        }
+
+        val rejection = if (queued.userId.isNullOrBlank()) {
+            failed("AUTH_REQUIRED", "Sign in before changing a native drive.")
+        } else if (driveId == null) {
+            failed("INVALID_ARGUMENT", "driveId is required.")
+        } else {
+            try {
+                withContext(Dispatchers.IO) {
+                    val session = dao.getSession(driveId)
+                    val finalized = dao.getFinalizedDrive(driveId)
+                    val read = runtimeStore.readSafely(driveId)
+
+                    if (
+                        queued.command is Command.Start &&
+                        session == null && finalized == null &&
+                        read == DriveRuntimeRead.Missing
+                    ) {
+                        // A new session may receive this account's ownership.
+                        // Existing drives never acquire ownership from a caller.
+                        if (dao.getActiveSessions().any { it.driveId != driveId }) {
+                            failed(
+                                "ANOTHER_DRIVE_ACTIVE",
+                                "Resolve the unfinished drive before starting another."
+                            )
+                        } else {
+                            null
+                        }
+                    } else if (session == null && finalized == null) {
+                        failed("DRIVE_NOT_FOUND", "No native drive record was found.")
+                    } else {
+                        DriveOwnership.requireOwnedRuntime(
+                            driveId, queued.userId, read,
+                            expectedStartedAtMs = session?.startedAtMs
+                        )
+                        null
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: DriveOwnership.AccessException) {
+                failed(error.code, error.message ?: "Drive access was denied.")
+            } catch (error: Exception) {
+                Log.e(TAG, "Command ownership check failed.", error)
+                failed("READ_FAILED", "Native drive ownership could not be checked.")
+            }
+        }
+
+        if (rejection != null && activeDriveId == null && !multipleSessionsHeld) {
+            finishService()
+        }
+        return rejection
     }
 
     private fun completed(

@@ -17,6 +17,8 @@ function isBrowser(): boolean {
 export type RouteCoord = {
   lat: number
   lng: number
+  timestampMs?: number
+  breakBefore?: boolean
 }
 
 export type MilesSource = "routes-api" | "gps-accumulated"
@@ -98,6 +100,20 @@ export function isDriveVerified(drive: DriveEntry): boolean {
 }
 
 let activeUserId: string | null = null
+let historyGeneration = 0
+let historyLoadId = 0
+let storageWriteTail: Promise<void> = Promise.resolve()
+const storageEpochs = new Map<string, number>()
+
+function queueStorageWrite(operation: () => Promise<void>): Promise<void> {
+  const next = storageWriteTail.then(operation, operation)
+  storageWriteTail = next.catch(() => {})
+  return next
+}
+
+function storageEpoch(userId: string): number {
+  return storageEpochs.get(userId) ?? 0
+}
 let driveHistory: DriveEntry[] = []
 let cachedSnapshot: DriveEntry[] = []
 
@@ -144,9 +160,10 @@ function openDriveBlobDb(): Promise<IDBDatabase> {
 
 async function saveDriveBlobPayload(
   id: string,
-  payload: DriveBlobPayload
+  payload: DriveBlobPayload,
+  userId: string | null
 ): Promise<void> {
-  const blobKey = getBlobPayloadKey(activeUserId, id)
+  const blobKey = getBlobPayloadKey(userId, id)
   if (!blobKey) return
 
   const db = await openDriveBlobDb()
@@ -160,9 +177,10 @@ async function saveDriveBlobPayload(
 }
 
 async function loadDriveBlobPayload(
-  id: string
+  id: string,
+  userId: string | null
 ): Promise<DriveBlobPayload | undefined> {
-  const blobKey = getBlobPayloadKey(activeUserId, id)
+  const blobKey = getBlobPayloadKey(userId, id)
   if (!blobKey) return undefined
 
   const db = await openDriveBlobDb()
@@ -176,8 +194,8 @@ async function loadDriveBlobPayload(
   })
 }
 
-async function deleteDriveBlobPayload(id: string): Promise<void> {
-  const blobKey = getBlobPayloadKey(activeUserId, id)
+async function deleteDriveBlobPayload(id: string, userId: string | null): Promise<void> {
+  const blobKey = getBlobPayloadKey(userId, id)
   if (!blobKey) return
 
   const db = await openDriveBlobDb()
@@ -224,23 +242,29 @@ async function deleteAllDriveBlobPayloadsForUser(userId: string): Promise<void> 
 
 function normalizeRouteCoords(value: unknown): RouteCoord[] | undefined {
   if (!Array.isArray(value)) return undefined
-
-  const coords = value
-    .filter(
-      (item): item is RouteCoord =>
-        !!item &&
-        typeof item === "object" &&
-        typeof (item as RouteCoord).lat === "number" &&
-        typeof (item as RouteCoord).lng === "number" &&
-        Number.isFinite((item as RouteCoord).lat) &&
-        Number.isFinite((item as RouteCoord).lng) &&
-        (item as RouteCoord).lat >= -90 &&
-        (item as RouteCoord).lat <= 90 &&
-        (item as RouteCoord).lng >= -180 &&
-        (item as RouteCoord).lng <= 180
-    )
-    .map((coord) => ({ lat: coord.lat, lng: coord.lng }))
-
+  const coords: RouteCoord[] = []
+  let invalidPointSkipped = false
+  for (const valuePoint of value) {
+    const point = valuePoint as Partial<RouteCoord> | null
+    if (
+      !point || typeof point !== "object" ||
+      typeof point.lat !== "number" || typeof point.lng !== "number" ||
+      !Number.isFinite(point.lat) || !Number.isFinite(point.lng) ||
+      point.lat < -90 || point.lat > 90 || point.lng < -180 || point.lng > 180
+    ) {
+      invalidPointSkipped = true
+      continue
+    }
+    coords.push({
+      lat: point.lat,
+      lng: point.lng,
+      ...(typeof point.timestampMs === "number" && Number.isFinite(point.timestampMs)
+        ? { timestampMs: point.timestampMs } : {}),
+      ...(point.breakBefore === true || invalidPointSkipped
+        ? { breakBefore: true } : {}),
+    })
+    invalidPointSkipped = false
+  }
   return coords.length > 0 ? coords : undefined
 }
 
@@ -434,7 +458,8 @@ function toPersistedDriveEntry(entry: DriveEntry): PersistedDriveEntry {
 }
 
 async function hydrateBlobFields(
-  entries: PersistedDriveEntry[]
+  entries: PersistedDriveEntry[],
+  userId: string
 ): Promise<DriveEntry[]> {
   return Promise.all(
     entries.map(async (entry) => {
@@ -442,99 +467,100 @@ async function hydrateBlobFields(
         return entry as DriveEntry
       }
 
-      const payload = await loadDriveBlobPayload(entry.id)
-
-      return {
-        ...entry,
-        teenPhoto: payload?.teenPhoto,
-        routeCoords: payload?.routeCoords,
+      try {
+        const payload = await loadDriveBlobPayload(entry.id, userId)
+        return {
+          ...entry,
+          teenPhoto: payload?.teenPhoto,
+          routeCoords: normalizeRouteCoords(payload?.routeCoords),
+        }
+      } catch {
+        // Route/photo read failures must not remove durable drive totals.
+        return entry as DriveEntry
       }
     })
   )
 }
 
 async function loadHistoryFromStorage(): Promise<void> {
-  if (!isBrowser() || !activeUserId) {
-    driveHistory = []
-    cachedSnapshot = []
+  const userId = activeUserId
+  const generation = historyGeneration
+  const requestId = ++historyLoadId
+  const stillCurrent = () => activeUserId === userId &&
+    historyGeneration === generation && historyLoadId === requestId
+  const commit = (entries: DriveEntry[]) => {
+    if (!stillCurrent()) return
+    driveHistory = entries
+    cachedSnapshot = [...entries]
+  }
+  if (!isBrowser() || !userId) {
+    commit([])
     return
   }
-
-  const key = getHistoryStorageKey(activeUserId)
-
-  if (!key) {
-    driveHistory = []
-    cachedSnapshot = []
-    return
-  }
-
+  const key = getHistoryStorageKey(userId)
+  if (!key) return
   try {
     const raw = localStorage.getItem(key)
-
-    if (!raw) {
-      driveHistory = []
-      cachedSnapshot = []
-      return
-    }
-
+    if (!raw) { commit([]); return }
     const parsed: unknown = JSON.parse(raw)
-
-    if (!Array.isArray(parsed)) {
-      driveHistory = []
-      cachedSnapshot = []
-      return
+    if (!Array.isArray(parsed)) { commit([]); return }
+    const lightweight: PersistedDriveEntry[] = []
+    for (const value of parsed) {
+      const normalized = normalizeDriveEntry(value)
+      if (!normalized) continue
+      const entry = toPersistedDriveEntry(normalized)
+      const stored = value as Partial<PersistedDriveEntry>
+      // Blob-presence flags must survive metadata normalization.
+      entry.hasTeenPhoto = entry.hasTeenPhoto || stored.hasTeenPhoto === true
+      entry.hasRouteCoords = entry.hasRouteCoords || stored.hasRouteCoords === true
+      lightweight.push(entry)
     }
-
-    const lightweight = parsed
-      .map(normalizeDriveEntry)
-      .filter((entry): entry is DriveEntry => entry !== null)
-      .map(toPersistedDriveEntry)
-
-    driveHistory = await hydrateBlobFields(lightweight)
-    cachedSnapshot = [...driveHistory]
+    const hydrated = await hydrateBlobFields(lightweight, userId)
+    commit(hydrated)
   } catch {
-    driveHistory = []
-    cachedSnapshot = []
+    commit([])
   }
 }
 
-async function saveHistoryToStorage(
-  changedEntry?: DriveEntry
-): Promise<void> {
-  if (!isBrowser() || !activeUserId) {
-    cachedSnapshot = [...driveHistory]
-    return
-  }
-
-  const key = getHistoryStorageKey(activeUserId)
-
-  if (!key) {
-    cachedSnapshot = [...driveHistory]
-    return
-  }
-
-  try {
-    if (changedEntry) {
-      await saveDriveBlobPayload(changedEntry.id, {
-        teenPhoto: changedEntry.teenPhoto,
-        routeCoords: changedEntry.routeCoords,
-      })
+async function saveHistoryToStorage(changedEntry?: DriveEntry): Promise<void> {
+  const userId = activeUserId
+  const generation = historyGeneration
+  const snapshot = driveHistory.map(toPersistedDriveEntry)
+  if (!isBrowser() || !userId) return
+  const key = getHistoryStorageKey(userId)
+  if (!key) return
+  const epoch = storageEpoch(userId)
+  const payload = changedEntry ? {
+    teenPhoto: changedEntry.teenPhoto,
+    routeCoords: changedEntry.routeCoords?.map((coord) => ({ ...coord })),
+  } : null
+  await queueStorageWrite(async () => {
+    if (storageEpoch(userId) !== epoch) return
+    try {
+      if (changedEntry && payload) {
+        await saveDriveBlobPayload(changedEntry.id, payload, userId)
+      }
+      if (storageEpoch(userId) !== epoch) return
+      localStorage.setItem(key, JSON.stringify(snapshot))
+      if (activeUserId === userId && historyGeneration === generation) {
+        cachedSnapshot = [...driveHistory]
+        emitDriveHistoryChange()
+      }
+    } catch {
+      // In-memory totals remain available if persistence needs a retry.
     }
-
-    const persisted = driveHistory.map(toPersistedDriveEntry)
-
-    localStorage.setItem(key, JSON.stringify(persisted))
-    cachedSnapshot = [...driveHistory]
-    emitDriveHistoryChange()
-  } catch {
-    cachedSnapshot = [...driveHistory]
-  }
+  })
 }
 
 export async function setActiveDriveUser(
   userId: string | null
 ): Promise<void> {
+  ++historyGeneration
+  const generation = historyGeneration
   activeUserId = userId
+  driveHistory = []
+  cachedSnapshot = []
+  emitDriveHistoryChange()
 
   if (!activeUserId) {
     driveHistory = []
@@ -547,10 +573,13 @@ export async function setActiveDriveUser(
   // Legacy global history is ambiguous on shared devices and could belong
   // to a different person who previously used the app.
   await loadHistoryFromStorage()
-  emitDriveHistoryChange()
+  if (activeUserId === userId && historyGeneration === generation) {
+    emitDriveHistoryChange()
+  }
 }
 
 export function resetDriveStore(): void {
+  ++historyGeneration
   activeUserId = null
   driveHistory = []
   cachedSnapshot = []
@@ -622,6 +651,8 @@ export function clearDriveHistory(options?: {
   removePersistedData?: boolean
 }): void {
   const userId = activeUserId
+  ++historyGeneration
+  if (userId) storageEpochs.set(userId, storageEpoch(userId) + 1)
 
   driveHistory = []
   cachedSnapshot = []
@@ -642,17 +673,18 @@ export function clearDriveHistory(options?: {
     }
   }
 
-  void deleteAllDriveBlobPayloadsForUser(userId)
+  void queueStorageWrite(() => deleteAllDriveBlobPayloadsForUser(userId))
 }
 
 export function deleteDriveEntry(id: string): void {
-  if (!activeUserId) return
+  const userId = activeUserId
+  if (!userId) return
 
   driveHistory = driveHistory.filter((entry) => entry.id !== id)
   cachedSnapshot = [...driveHistory]
   emitDriveHistoryChange()
 
-  void deleteDriveBlobPayload(id)
+  void queueStorageWrite(() => deleteDriveBlobPayload(id, userId))
   void saveHistoryToStorage()
 }
 

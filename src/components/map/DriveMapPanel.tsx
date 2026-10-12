@@ -4,7 +4,8 @@ import { GoogleMap, Polyline, Marker } from "@react-google-maps/api"
 import { useCallback, useMemo, useRef, useState, useEffect } from "react"
 import { useMapContext } from "./MapContext"
 
-export type RouteCoord = { lat: number; lng: number }
+import type { RouteCoord } from "../../state/driveStore"
+export type { RouteCoord } from "../../state/driveStore"
 
 export type DriveMeta = {
   miles: number
@@ -17,13 +18,6 @@ type DriveMapPanelProps = {
   activePosition?: RouteCoord | null
   driveMeta?: DriveMeta | null
 }
-
-const DEMO_ROUTE: RouteCoord[] = [
-  { lat: 40.0583, lng: -74.4057 },
-  { lat: 40.065, lng: -74.39 },
-  { lat: 40.072, lng: -74.37 },
-  { lat: 40.08, lng: -74.35 },
-]
 
 const optionBtn: CSSProperties = {
   width: "100%",
@@ -56,11 +50,24 @@ export const DriveMapPanel = ({
   const [mapsLoaded, setMapsLoaded] = useState(false)
 
   const route = useMemo(
-    () => (externalRoute && externalRoute.length > 0 ? externalRoute : DEMO_ROUTE),
+    () => externalRoute ?? [],
     [externalRoute]
   )
 
   const hasRoute = route.length > 0
+  const routeSegments = useMemo(() => {
+    const segments: RouteCoord[][] = []
+    let current: RouteCoord[] = []
+    for (const point of route) {
+      if (point.breakBefore && current.length > 0) {
+        segments.push(current)
+        current = []
+      }
+      current.push(point)
+    }
+    if (current.length > 0) segments.push(current)
+    return segments.filter((segment) => segment.length >= 2)
+  }, [route])
 
   const playback =
     playbackRequested && route.length > 0 && playIndex < route.length - 1
@@ -90,9 +97,16 @@ export const DriveMapPanel = ({
   }, [styleMode])
 
   const fitBounds = useCallback(() => {
-    if (!mapRef.current || !mapsLoaded || !hasRoute) return
+    if (!mapRef.current || !mapsLoaded) return
 
     const map = mapRef.current
+    if (!hasRoute) {
+      if (activePosition) {
+        map.setCenter(activePosition)
+        map.setZoom(14)
+      }
+      return
+    }
 
     if (route.length === 1 && !activePosition) {
       map.setCenter(route[0])
@@ -169,14 +183,14 @@ export const DriveMapPanel = ({
     }
   }, [mapsLoaded])
 
-  if (!isLoaded || !hasRoute) return null
+  if (!isLoaded) return null
 
   return (
     <div style={{ width: "100%", height: "100%", position: "relative" }}>
       <GoogleMap
         onLoad={onLoad}
         mapContainerStyle={{ width: "100%", height: "100%" }}
-        center={route[0]}
+        center={route[0] ?? activePosition ?? { lat: 40.0583, lng: -74.4057 }}
         zoom={12}
         options={{
           disableDefaultUI: true,
@@ -184,14 +198,17 @@ export const DriveMapPanel = ({
           styles: mapStyles,
         }}
       >
-        <Polyline
-          path={route}
-          options={{
-            strokeColor: "#00bfff",
-            strokeOpacity: 0.9,
-            strokeWeight: 5,
-          }}
-        />
+        {routeSegments.map((segment, index) => (
+          <Polyline
+            key={index}
+            path={segment}
+            options={{
+              strokeColor: "#00bfff",
+              strokeOpacity: 0.9,
+              strokeWeight: 5,
+            }}
+          />
+        ))}
 
         {showMarkers && mapsLoaded && route.length > 0 && (
           <>
@@ -255,7 +272,7 @@ export const DriveMapPanel = ({
           boxShadow: "0 4px 12px rgba(0,0,0,0.15)",
         }}
       >
-        ☰
+        â˜°
       </button>
 
       {showOptions && (

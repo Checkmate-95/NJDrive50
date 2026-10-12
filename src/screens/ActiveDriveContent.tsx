@@ -210,7 +210,7 @@ async function ensureNativeNotificationPermission(): Promise<boolean> {
 // Native FinalizedDrive -> DriveEntry mapping.
 // Native is the source of truth for duration/day-night/distance
 // (it survives backgrounding and the JS GPS kill); fields it doesn't
-// carry (weather, route trail, photo) come from the JS-tracked session.
+// carry (weather, photo) come from the UI session. Android routes are native.
 // -----------------------------------------------------------------
 function mapFinalizedDriveToEntry(
   finalized: FinalizedDrive,
@@ -1162,10 +1162,32 @@ function ActiveDriveContent({
             userId: requireNativeDriveUserId(),
           }))
 
+          let nativeRouteCoords: RouteCoord[] = []
+          try {
+            const nativeRoute = await Drive.getDriveRoute({
+              driveId: nativeResult.driveId,
+              userId: requireNativeDriveUserId(),
+              maxPoints: 1_000,
+            })
+            nativeRouteCoords = nativeRoute.routeCoords.map((point) => ({
+              lat: point.lat,
+              lng: point.lng,
+              timestampMs: point.timestampMs,
+              breakBefore: point.breakBefore,
+            }))
+          } catch (error) {
+            // Finalized totals remain valid even if this preview cannot load.
+            // Preserve the native row for later reconciliation/import.
+            console.warn("[Drive] Native route preview could not be read.", error)
+          }
+          if (!mountedRef.current || (auth.currentUser?.uid ?? null) !== saveUserId) {
+            return
+          }
+
           finalizedDrive = mapFinalizedDriveToEntry(nativeResult, {
             weather: freshSession.weather,
-            startCoord: freshSession.startCoord,
-            routeCoords: fallbackSnapshot?.routeCoords ?? [],
+            startCoord: nativeRouteCoords[0] ?? null,
+            routeCoords: nativeRouteCoords,
             liveMiles: freshSession.liveMiles,
           })
         } catch (error) {

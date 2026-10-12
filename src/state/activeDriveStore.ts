@@ -21,6 +21,8 @@ export type DriveMode = "day" | "night" | "unverified"
 export type RouteCoord = {
   lat: number
   lng: number
+  timestampMs?: number
+  breakBefore?: boolean
   at?: number
   accuracy?: number | null
   heading?: number | null

@@ -30,7 +30,7 @@ internal object DriveLiveReader {
         "Native drive state is changing. Refresh native state."
     )
 
-    private data class SavedEvidence(
+    internal data class SavedEvidence(
         val sessionCount: Int,
         val session: DriveSessionEntity? = null,
         val runtimeRead: DriveRuntimeRead? = null,
@@ -40,16 +40,11 @@ internal object DriveLiveReader {
     suspend fun read(
         database: DriveDatabase,
         runtimeStore: DriveRuntimeStore
-    ): Map<String, Any?> {
-        repeat(MAX_READ_ATTEMPTS) {
-            val before = DriveLiveState.read()
-            val beforeReadAt = SystemClock.elapsedRealtime()
-
-            if (isUsableLiveSnapshot(before, beforeReadAt)) {
-                return liveFields(before, beforeReadAt)
-            }
-
-            val savedFields = withContext(Dispatchers.IO) {
+    ): Map<String, Any?> = readFromSources(
+        readSnapshot = { DriveLiveState.read() },
+        nowElapsedMs = { SystemClock.elapsedRealtime() },
+        readSavedFields = { before ->
+            withContext(Dispatchers.IO) {
                 val evidence = database.withTransaction {
                     val dao = database.driveDao()
                     val sessions = dao.getActiveSessions()
@@ -89,10 +84,35 @@ internal object DriveLiveReader {
                     )
                 }
             }
+        }
+    )
 
-            // Back on Main: prefer a newly usable service publication.
-            val after = DriveLiveState.read()
-            val afterReadAt = SystemClock.elapsedRealtime()
+    /**
+     * Production read orchestration with injectable read-only sources.
+     *
+     * Tests supply deterministic evidence and times. Production uses the
+     * real snapshot cache and Room adapter above.
+     * A null saved result requests a retry; it never means no drive.
+     * Source failures and cancellation propagate to the plugin.
+     */
+    internal suspend fun readFromSources(
+        readSnapshot: () -> DriveLiveStats,
+        nowElapsedMs: () -> Long,
+        readSavedFields: suspend (DriveLiveStats) -> Map<String, Any?>?
+    ): Map<String, Any?> {
+        repeat(MAX_READ_ATTEMPTS) {
+            val before = readSnapshot()
+            val beforeReadAt = nowElapsedMs()
+
+            if (isUsableLiveSnapshot(before, beforeReadAt)) {
+                return liveFields(before, beforeReadAt)
+            }
+
+            val savedFields = readSavedFields(before)
+
+            // Back on Main in production: prefer a usable publication.
+            val after = readSnapshot()
+            val afterReadAt = nowElapsedMs()
 
             if (isUsableLiveSnapshot(after, afterReadAt)) {
                 return liveFields(after, afterReadAt)
@@ -199,7 +219,7 @@ internal object DriveLiveReader {
             "recoveryDecision" to null
         )
 
-    private fun roomFields(
+    internal fun roomFields(
         snapshot: DriveLiveStats,
         evidence: SavedEvidence,
         nowElapsedMs: Long,

@@ -875,7 +875,9 @@ class DriveTrackingService : Service() {
                         System.currentTimeMillis(),
                         session.startedAtMs
                     ),
-                    ownerUserId = userId
+                    ownerUserId = userId,
+                    // Setup time is a durable pause until subscription acceptance.
+                    pausedAtMs = session.startedAtMs
                 )
 
                 runtimeState = state
@@ -945,17 +947,16 @@ class DriveTrackingService : Service() {
         startHeartbeatLoop()
         startLiveTickLoop()
 
-        if (isPaused) {
+        if (isPaused && !createdHere) {
             updateNotification()
             return failed("DRIVE_PAUSED", "This drive is paused. Use Resume.")
         }
 
-        acquireWakeLock()
-        startLocationUpdates()
-        startActiveClock()
-        updateNotification()
-
-        return completed(driveId, DriveCommandBridge.State.ACTIVE)
+        if (!isPaused) {
+            val paused = pauseDriveInternal(driveId)
+            if (paused is DriveCommandBridge.Outcome.Failed) return paused
+        }
+        return resumeDriveInternal(driveId)
     }
 
     private fun bindSession(session: DriveSessionEntity) {
@@ -1236,6 +1237,9 @@ class DriveTrackingService : Service() {
             )
         }
 
+        acquireWakeLock()
+        startLocationUpdates()
+        val resumedAtElapsedMs = SystemClock.elapsedRealtime()
         val now = runtimeNowMs()
         val next = previous.copy(
             pausedAtMs = null,
@@ -1245,6 +1249,8 @@ class DriveTrackingService : Service() {
         )
 
         if (!saveRuntime(next)) {
+            stopLocationUpdates()
+            releaseWakeLock()
             recoveryBlocked = true
             updateNotification()
             return failed(
@@ -1261,9 +1267,8 @@ class DriveTrackingService : Service() {
 
         startHeartbeatLoop()
         startLiveTickLoop()
-        acquireWakeLock()
-        startLocationUpdates()
-        startActiveClock()
+        // Successful persistence commits the accepted subscription instant.
+        startActiveClock(resumedAtElapsedMs)
         updateNotification()
 
         return completed(driveId, DriveCommandBridge.State.ACTIVE)
@@ -1510,14 +1515,10 @@ class DriveTrackingService : Service() {
                     return
                 }
 
-                isPaused = false
-                recoveryBlocked = false
-                startHeartbeatLoop()
-                startLiveTickLoop()
-                acquireWakeLock()
-                startLocationUpdates()
-                startActiveClock()
-                updateNotification()
+                // Record subscription setup as a pause during recovery too.
+                val paused = pauseDriveInternal(session.driveId)
+                if (paused is DriveCommandBridge.Outcome.Failed) return
+                resumeDriveInternal(session.driveId)
             }
         }
     }
@@ -1758,9 +1759,11 @@ class DriveTrackingService : Service() {
             .coerceIn(0L, DriveRecoveryRules.MAX_DURATION_MS)
     }
 
-    private fun startActiveClock() {
+    private fun startActiveClock(
+        anchorElapsedMs: Long = SystemClock.elapsedRealtime()
+    ) {
         if (activeClockRunning) return
-        activeClockAnchorElapsedMs = SystemClock.elapsedRealtime()
+        activeClockAnchorElapsedMs = anchorElapsedMs
         activeClockRunning = true
     }
 

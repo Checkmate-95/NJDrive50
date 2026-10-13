@@ -506,7 +506,7 @@ class DriveTrackingService : Service() {
                         ?: state.startedAtMs
                 )
                 runtimeStore.save(state.copy(
-                    pausedAtMs = state.pausedAtMs ?: now,
+                    pausedAtMs = state.pausedAtMs ?: state.lastHeartbeatAtMs,
                     lastHeartbeatAtMs = now
                 ))
             }
@@ -1131,6 +1131,7 @@ class DriveTrackingService : Service() {
             return failed("DRIVE_STOPPING", "This drive is being finalized.")
         }
 
+        val wasRecording = activeClockRunning
         freezeActiveClock()
         isPaused = true
         stopLocationUpdates()
@@ -1147,7 +1148,13 @@ class DriveTrackingService : Service() {
 
         val now = runtimeNowMs()
         val next = previous.copy(
-            pausedAtMs = previous.pausedAtMs ?: now,
+            // A rebound session has no running native clock. Exclude the
+            // interruption from its last durable heartbeat through resume.
+            pausedAtMs = previous.pausedAtMs ?: if (wasRecording) {
+                now
+            } else {
+                previous.lastHeartbeatAtMs
+            },
             lastHeartbeatAtMs = now
         )
 
@@ -1276,6 +1283,11 @@ class DriveTrackingService : Service() {
 
     private suspend fun finalizeSession(driveId: String) {
         unfinishedSessionCount = null
+        val bound = activeDriveId == driveId
+        val stoppedAtMs = if (bound) runtimeNowMs() else null
+        val measuredMs = if (
+            bound && runtimeState != null && lastErrorCode != LiveErrorCodes.CLOCK_CHANGED
+        ) activeDurationMs() else null
 
         withContext(Dispatchers.IO) {
             val session = dao.getSession(driveId)
@@ -1285,7 +1297,9 @@ class DriveTrackingService : Service() {
                     ?: DriveFinalizer.finalizeDrive(
                         applicationContext,
                         dao,
-                        session
+                        session,
+                        requestedEndedAtMs = stoppedAtMs,
+                        measuredActiveDurationMs = measuredMs
                     )
 
                 dao.insertFinalizedDrive(finalized)
@@ -1732,13 +1746,12 @@ class DriveTrackingService : Service() {
         activeClockAtAnchorMs = if (state == null) {
             0L
         } else {
-            val through = state.pausedAtMs?.coerceAtMost(now) ?: now
-            val pausedMs = state.completedPauses.sumOf {
-                it.endedAtMs - it.startedAtMs
-            }
-
-            (through - state.startedAtMs - pausedMs)
-                .coerceIn(0L, DriveRecoveryRules.MAX_DURATION_MS)
+            // Reconstruct only durable evidence. A live monotonic clock
+            // begins again after the resumed subscription is accepted.
+            val through = minOf(now, state.pausedAtMs ?: state.lastHeartbeatAtMs)
+            DriveSessionTiming.calculate(
+                state.driveId, state.startedAtMs, through, state
+            )?.durationMs ?: 0L
         }
 
         activeClockAnchorElapsedMs = SystemClock.elapsedRealtime()

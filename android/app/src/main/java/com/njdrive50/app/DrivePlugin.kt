@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -735,6 +736,123 @@ class DrivePlugin : Plugin() {
                     "Finalized drive could not be read.",
                     "READ_FAILED"
                 )
+            }
+        }
+    }
+
+    /** Read-only account-filtered pages. No import acknowledgement or deletion. */
+    @PluginMethod
+    fun listFinalizedDrives(call: PluginCall) {
+        val userId = requiredUserId(call) ?: return
+        if (destroyed) {
+            call.reject("Drive plugin is unavailable.", "PLUGIN_UNAVAILABLE")
+            return
+        }
+        val rawLimit = call.data.opt("limit")
+        val numericLimit = if (rawLimit == null || rawLimit == JSONObject.NULL) {
+            25.0
+        } else (rawLimit as? Number)?.toDouble()
+        if (
+            numericLimit == null || !numericLimit.isFinite() ||
+            numericLimit < 1.0 || numericLimit > 50.0 ||
+            numericLimit != numericLimit.toInt().toDouble()
+        ) {
+            call.reject("limit must be an integer between 1 and 50.", "INVALID_ARGUMENT")
+            return
+        }
+        val limit = numericLimit.toInt()
+        val rawCursor = call.data.opt("cursor")
+        val cursor = if (rawCursor == null || rawCursor == JSONObject.NULL) {
+            null
+        } else rawCursor as? JSONObject
+        val cursorId = cursor?.opt("driveId") as? String
+        val cursorTime = (cursor?.opt("finalizedAtMs") as? Number)?.toDouble()
+        if (
+            rawCursor != null && rawCursor != JSONObject.NULL && (
+                cursor == null || cursorId.isNullOrBlank() || cursorTime == null ||
+                !cursorTime.isFinite() || cursorTime < 0.0 ||
+                cursorTime > 9_007_199_254_740_991.0 ||
+                cursorTime != cursorTime.toLong().toDouble()
+            )
+        ) {
+            call.reject("A valid finalized-drive cursor is required.", "INVALID_ARGUMENT")
+            return
+        }
+
+        scope.launch {
+            try {
+                val owned = withContext(Dispatchers.IO) {
+                    val dao = DriveDatabase.getInstance(context).driveDao()
+                    val runtimeStore = DriveRuntimeStore(context)
+                    if (cursorId != null) {
+                        val row = dao.getFinalizedDrive(cursorId)
+                            ?: throw DriveOwnership.AccessException(
+                                "INVALID_ARGUMENT", "The finalized-drive cursor is no longer available."
+                            )
+                        DriveOwnership.requireOwnedRuntime(
+                            row.driveId, userId, runtimeStore.readSafely(row.driveId), row.startedAtMs
+                        )
+                        if (row.finalizedAtMs != cursorTime!!.toLong()) {
+                            throw DriveOwnership.AccessException(
+                                "INVALID_ARGUMENT", "The finalized-drive cursor does not match its record."
+                            )
+                        }
+                    }
+                    var afterTime = cursorTime?.toLong() ?: 0L
+                    var afterId = cursorId ?: ""
+                    val found = mutableListOf<FinalizedDriveEntity>()
+                    // One extra owned row proves there is another page.
+                    // Foreign rows remain native-only, including their IDs.
+                    while (found.size <= limit) {
+                        ensureActive()
+                        val page = dao.getFinalizedPage(afterTime, afterId, 100)
+                        if (page.isEmpty()) break
+                        for (row in page) {
+                            ensureActive()
+                            afterTime = row.finalizedAtMs
+                            afterId = row.driveId
+                            val accessible = try {
+                                DriveOwnership.requireOwnedRuntime(
+                                    row.driveId, userId, runtimeStore.readSafely(row.driveId), row.startedAtMs
+                                )
+                                true
+                            } catch (access: DriveOwnership.AccessException) {
+                                when (access.code) {
+                                    "OWNER_MISMATCH", "OWNER_UNKNOWN", "RUNTIME_INVALID" -> false
+                                    else -> throw access
+                                }
+                            }
+                            if (accessible) found.add(row)
+                            if (found.size > limit) break
+                        }
+                        if (found.size > limit || page.size < 100) break
+                    }
+                    found
+                }
+                val rows = owned.take(limit)
+                // Recheck before exposing any data if metadata changed while reading.
+                for (row in rows) requireOwnedDrive(row.driveId, userId)
+                val resultRows = org.json.JSONArray()
+                for (row in rows) resultRows.put(row.toJSObject())
+                val nextCursor = if (owned.size > limit) {
+                    val last = rows.last()
+                    JSObject().apply {
+                        put("finalizedAtMs", last.finalizedAtMs)
+                        put("driveId", last.driveId)
+                    }
+                } else null
+                call.resolve(JSObject().apply {
+                    put("drives", resultRows)
+                    put("nextCursor", nextCursor ?: JSONObject.NULL)
+                })
+            } catch (cancelled: CancellationException) {
+                call.reject("Finalized-drive listing was interrupted.", "READ_INTERRUPTED")
+                throw cancelled
+            } catch (access: DriveOwnership.AccessException) {
+                call.reject(access.message ?: "Native drive access was denied.", access.code)
+            } catch (error: Exception) {
+                Log.e(TAG, "Finalized-drive listing failed.", error)
+                call.reject("Finalized drives could not be read.", "READ_FAILED")
             }
         }
     }

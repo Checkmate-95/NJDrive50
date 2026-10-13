@@ -216,6 +216,17 @@ export interface NativeNotificationPermissionStatus {
   enabled: boolean
 }
 
+export interface NativeFinalizedDriveCursor {
+  finalizedAtMs: number
+  driveId: string
+}
+
+export interface NativeFinalizedDrivePage {
+  drives: FinalizedDrive[]
+  // Only contains an owned drive's identifier. Never exposes foreign records.
+  nextCursor: NativeFinalizedDriveCursor | null
+}
+
 export interface NativeDrivePlugin {
   // Acknowledges native account handling before React clears account state.
   // Explicit null means sign-out. This never resumes or finalizes a drive.
@@ -263,6 +274,14 @@ export interface NativeDrivePlugin {
   getDriveById(options: NativeDriveReadOptions & {
     driveId: string
   }): Promise<FinalizedDrive>
+
+  // Read-only, account-filtered listing for history reconciliation.
+  // Retains native rows, including when an import or route read fails.
+  listFinalizedDrives(options: NativeDriveReadOptions & {
+    cursor?: NativeFinalizedDriveCursor | null
+    // Integer from 1 through 50. Defaults to 25.
+    limit?: number
+  }): Promise<NativeFinalizedDrivePage>
 
   deleteAllLocalData(): Promise<DeleteAllLocalDataResult>
 }

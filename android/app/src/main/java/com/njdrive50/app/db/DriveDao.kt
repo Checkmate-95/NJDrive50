@@ -122,6 +122,20 @@ interface DriveDao {
         toMs: Long
     ): List<FinalizedDriveEntity>
 
+    /** Bounded keyset page. Ownership is checked by the plugin before exposure. */
+    @Query("""
+        SELECT * FROM finalized_drives
+        WHERE finalizedAtMs > :afterFinalizedAtMs
+           OR (finalizedAtMs = :afterFinalizedAtMs AND driveId > :afterDriveId)
+        ORDER BY finalizedAtMs ASC, driveId ASC
+        LIMIT :limit
+    """)
+    suspend fun getFinalizedPage(
+        afterFinalizedAtMs: Long,
+        afterDriveId: String,
+        limit: Int
+    ): List<FinalizedDriveEntity>
+
     @Query("DELETE FROM finalized_drives WHERE driveId = :driveId")
     suspend fun deleteFinalizedDrive(driveId: String)
 

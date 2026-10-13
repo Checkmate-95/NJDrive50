@@ -224,10 +224,13 @@ function mapFinalizedDriveToEntry(
   const totalDurationHours = finalized.durationMs / 3_600_000
   const dayDurationHours = finalized.dayDurationMs / 3_600_000
   const nightDurationHours = finalized.nightDurationMs / 3_600_000
+  const unverifiedDurationHours = Math.max(
+    0, finalized.durationMs - finalized.dayDurationMs - finalized.nightDurationMs
+  ) / 3_600_000
 
   const miles =
     finalized.distanceMeters !== null
-      ? finalized.distanceMeters / 1609.34
+      ? finalized.distanceMeters / 1609.344
       : safeNumber(fallback.liveMiles)
 
   let nightCalcMode: NightCalcMode
@@ -249,34 +252,12 @@ function mapFinalizedDriveToEntry(
       break
   }
 
-  // Native FinalizedDrive doesn't carry day/night clock-time ranges â€” only
-  // the summed durations. Recompute the ranges here the same way
-  // buildDriveSnapshot() does, anchored to the drive's start coordinate,
-  // so TodaysDrive/DriveHistory can render the "(7:32 AM â€“ 8:15 AM)"
-  // annotation regardless of whether the drive was finalized natively
-  // or via the JS fallback snapshot.
-  let dayRangeStartMs: number | null = null
-  let dayRangeEndMs: number | null = null
-  let nightRangeStartMs: number | null = null
-  let nightRangeEndMs: number | null = null
-
-  if (fallback.startCoord) {
-    const segments = splitDriveBySolar(
-      new Date(finalized.startedAtMs),
-      new Date(finalized.endedAtMs),
-      (d: Date) =>
-        getSolarWindowForDate(
-          fallback.startCoord!.lat,
-          fallback.startCoord!.lng,
-          d
-        )
-    )
-
-    dayRangeStartMs = segments.dayStartMs
-    dayRangeEndMs = segments.dayEndMs
-    nightRangeStartMs = segments.nightStartMs
-    nightRangeEndMs = segments.nightEndMs
-  }
+  // Native sums exclude explicit pauses. Whole-session wall-clock ranges
+  // would include those pauses, so ranges remain unknown in this contract.
+  const dayRangeStartMs: number | null = null
+  const dayRangeEndMs: number | null = null
+  const nightRangeStartMs: number | null = null
+  const nightRangeEndMs: number | null = null
 
   return {
     id: finalized.driveId,
@@ -286,11 +267,13 @@ function mapFinalizedDriveToEntry(
     totalDurationHours,
     dayDurationHours,
     nightDurationHours,
+    unverifiedDurationHours,
 
-    verifiedNightDurationHours: nightDurationHours,
+    verifiedNightDurationHours:
+      finalized.verificationStatus === "VERIFIED" ? nightDurationHours : 0,
     nightCalcMode,
     isVerifiedDay,
-    needsReview,
+    needsReview: needsReview || unverifiedDurationHours > 0,
 
     dayRangeStartMs,
     dayRangeEndMs,
@@ -640,6 +623,14 @@ function ActiveDriveContent({
 
   const createFrozenSnapshot = useCallback(() => {
     snapshotAbortRef.current?.abort()
+    if (Capacitor.isNativePlatform()) {
+      // Android saves native totals and routes. Do not request a JS GPS
+      // fix or a Routes API calculation while preparing or saving Stop.
+      snapshotAbortRef.current = null
+      const snapshotPromise = Promise.resolve<DriveEntry | null>(null)
+      frozenSnapshotRef.current = snapshotPromise
+      return snapshotPromise
+    }
     const controller = new AbortController()
     snapshotAbortRef.current = controller
     const snapshotPromise = buildDriveSnapshot({ signal: controller.signal })
@@ -1356,7 +1347,7 @@ function ActiveDriveContent({
           {session.exceededMaxDuration && (
             <div className="mt-2 rounded-lg border border-red-300/40 bg-red-100/10 px-3 py-2 text-center">
               <p className="text-[10px] font-semibold text-red-200">
-                Drive exceeded maximum duration â€” please stop and save.
+                Drive exceeded maximum duration — please stop and save.
               </p>
             </div>
           )}
@@ -1411,7 +1402,7 @@ function ActiveDriveContent({
               <span className="text-[11px] font-semibold tracking-wide text-[#f9c80e]">
                 View full dashboard
               </span>
-              <span className="text-[11px] text-[#f9c80e]">â†’</span>
+              <span className="text-[11px] text-[#f9c80e]">→</span>
             </button>
           )}
         </section>

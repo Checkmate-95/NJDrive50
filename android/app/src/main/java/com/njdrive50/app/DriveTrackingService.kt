@@ -68,6 +68,18 @@ class DriveTrackingService : Service() {
 
         const val EXTRA_DRIVE_ID = "driveId"
         const val EXTRA_USER_ID = "userId"
+        const val EXTRA_ACCOUNT_REVISION = "accountRevision"
+
+        @Volatile private var runningService: DriveTrackingService? = null
+
+        /** Called on Main by the plugin; no Android background service launch. */
+        fun deliverAccountContext(userId: String?, revision: String, requestId: String): Boolean {
+            val service = runningService ?: return false
+            if (service.isDestroying) return false
+            service.enqueue(Command.SetAccount(userId), requestId = requestId,
+                accountRevision = revision)
+            return true
+        }
         const val EXTRA_DELETE_DRIVE_LOGS = "deleteDriveLogs"
         const val EXTRA_REQUEST_ID = "requestId"
 
@@ -117,7 +129,8 @@ class DriveTrackingService : Service() {
         val startId: Int,
         val requestId: String?,
         val accountRequired: Boolean = false,
-        val userId: String? = null
+        val userId: String? = null,
+        val accountRevision: String? = null
     )
 
     private data class RecoverySnapshot(
@@ -153,8 +166,8 @@ class DriveTrackingService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastNotificationAtElapsedMs: Long? = null
 
-    private var accountContextKnown = false
-    private var accountUserId: String? = null
+    private lateinit var accountStore: DriveAccountContextStore
+    private var executingAccountRevision: String? = null
     private var activeDriveId: String? = null
     private var runtimeState: DriveRuntimeState? = null
     private var multipleSessionsHeld = false
@@ -195,19 +208,23 @@ class DriveTrackingService : Service() {
 
         dao = DriveDatabase.getInstance(applicationContext).driveDao()
         runtimeStore = DriveRuntimeStore(applicationContext)
+        accountStore = DriveAccountContextStore(applicationContext)
         fusedClient = LocationServices.getFusedLocationProviderClient(
             applicationContext
         )
 
         createNotificationChannel()
         setupLocationRequest()
+        runningService = this
 
         scope.launch {
             for (queued in commands) {
                 processingStartId = queued.startId
                 inFlightRequestId = queued.requestId
+                executingAccountRevision = queued.accountRevision
 
                 try {
+                    enforceAccountBoundary()
                     val outcome: DriveCommandBridge.Outcome? =
                         authorizeAccountCommand(queued) ?: when (val command = queued.command) {
                             is Command.Start -> startDriveInternal(
@@ -227,7 +244,7 @@ class DriveTrackingService : Service() {
                                 resumeDriveInternal(command.driveId)
 
                             is Command.SetAccount ->
-                                setAccountInternal(command.userId)
+                                setAccountInternal(command.userId, queued.accountRevision)
 
                             is Command.DeleteLocalData ->
                                 deleteLocalDataInternal(command.userId, command.deleteDriveLogs)
@@ -334,6 +351,8 @@ class DriveTrackingService : Service() {
         val userId = intent.getStringExtra(EXTRA_USER_ID)
             ?.takeIf { it.isNotBlank() }
 
+        val accountRevision = intent.getStringExtra(EXTRA_ACCOUNT_REVISION)
+
         when (intent.action) {
             ACTION_START -> {
                 if (!promoteToForeground()) {
@@ -362,7 +381,7 @@ class DriveTrackingService : Service() {
                         startId,
                         requestId,
                         accountRequired = true,
-                        userId = userId
+                        userId = userId, accountRevision = accountRevision
                     )
                 }
             }
@@ -379,7 +398,7 @@ class DriveTrackingService : Service() {
                     enqueue(
                         Command.Stop(driveId), startId, requestId,
                         accountRequired = requestId != null,
-                        userId = userId
+                        userId = userId, accountRevision = accountRevision
                     )
                 }
             }
@@ -396,7 +415,7 @@ class DriveTrackingService : Service() {
                     enqueue(
                         Command.Pause(driveId), startId, requestId,
                         accountRequired = true,
-                        userId = userId
+                        userId = userId, accountRevision = accountRevision
                     )
                 }
             }
@@ -413,7 +432,7 @@ class DriveTrackingService : Service() {
                     enqueue(
                         Command.Resume(driveId), startId, requestId,
                         accountRequired = true,
-                        userId = userId
+                        userId = userId, accountRevision = accountRevision
                     )
                 }
             }
@@ -426,13 +445,14 @@ class DriveTrackingService : Service() {
                     enqueue(
                         Command.DeleteLocalData(
                             userId, intent.getBooleanExtra(EXTRA_DELETE_DRIVE_LOGS, true)
-                        ), startId, requestId, accountRequired = true, userId = userId
+                        ), startId, requestId, accountRequired = true, userId = userId,
+                        accountRevision = accountRevision
                     )
                 }
             }
 
             ACTION_SET_ACCOUNT -> {
-                enqueue(Command.SetAccount(userId), startId, requestId)
+                enqueue(Command.SetAccount(userId), startId, requestId, accountRevision = accountRevision)
             }
 
             else -> {
@@ -453,7 +473,8 @@ class DriveTrackingService : Service() {
         startId: Int = latestStartId,
         requestId: String? = null,
         accountRequired: Boolean = false,
-        userId: String? = null
+        userId: String? = null,
+        accountRevision: String? = null
     ) {
         if (isDestroying) {
             DriveCommandBridge.fail(
@@ -466,7 +487,7 @@ class DriveTrackingService : Service() {
 
         if (
             commands.trySend(
-                QueuedCommand(command, startId, requestId, accountRequired, userId)
+                QueuedCommand(command, startId, requestId, accountRequired, userId, accountRevision)
             ).isFailure
         ) {
             Log.e(TAG, "Could not queue service command.")
@@ -552,12 +573,36 @@ class DriveTrackingService : Service() {
         return outcome
     }
 
+    private suspend fun enforceAccountBoundary() {
+        val driveId = activeDriveId ?: return
+        if (isPaused || isStopping || accountStore.recordingAllowed(runtimeState?.ownerUserId)) return
+        pauseDriveInternal(driveId)
+        if (lastErrorCode != LiveErrorCodes.STATE_SAVE_FAILED) {
+            setLiveError(LiveErrorCodes.RECOVERY_REQUIRED,
+                "Recording paused after an account change. Open NJDrive50 or use notification Stop.")
+        }
+        updateNotification()
+    }
+
+    private fun recordingAccountFailure(
+        ownerUserId: String?, revision: String? = executingAccountRevision
+    ): DriveCommandBridge.Outcome.Failed? = try {
+        accountStore.requireCurrent(ownerUserId, revision)
+        null
+    } catch (error: DriveOwnership.AccessException) {
+        DriveCommandBridge.Outcome.Failed(error.code, error.message ?: "Native account context changed.")
+    }
+
     /** Updates account context without resuming or finalizing any drive. */
     private suspend fun setAccountInternal(
-        userId: String?
+        userId: String?, revision: String?
     ): DriveCommandBridge.Outcome {
-        accountContextKnown = true
-        accountUserId = userId
+        val current = try { accountStore.current() } catch (error: DriveOwnership.AccessException) {
+            return failed(error.code, error.message ?: "Account context is unavailable.")
+        }
+        if (current.userId != userId || current.revision != revision) {
+            return failed("ACCOUNT_CONTEXT_CHANGED", "A newer account transition replaced this request.")
+        }
 
         val currentId = activeDriveId
         if (currentId != null) {
@@ -614,11 +659,13 @@ class DriveTrackingService : Service() {
         queued: QueuedCommand
     ): DriveCommandBridge.Outcome? {
         if (!queued.accountRequired) return null
-        if (accountContextKnown && accountUserId != queued.userId) {
-            return failed(
-                if (accountUserId == null) "AUTH_REQUIRED" else "OWNER_MISMATCH",
-                "The signed-in account changed. Refresh native drive state."
-            )
+        try {
+            // Missing revisions are rejected too; an old Intent cannot establish
+            // a new account boundary after this service has been recreated.
+            accountStore.requireCurrent(queued.userId, queued.accountRevision ?: "")
+        } catch (error: DriveOwnership.AccessException) {
+            if (activeDriveId == null && !multipleSessionsHeld) finishService()
+            return failed(error.code, error.message ?: "Native account context changed.")
         }
 
         val driveId = when (val command = queued.command) {
@@ -675,10 +722,16 @@ class DriveTrackingService : Service() {
             }
         }
 
-        if (rejection != null && activeDriveId == null && !multipleSessionsHeld) {
+        val finalRejection = rejection ?: try {
+            accountStore.requireCurrent(queued.userId, queued.accountRevision ?: "")
+            null
+        } catch (error: DriveOwnership.AccessException) {
+            failed(error.code, error.message ?: "Native account context changed.")
+        }
+        if (finalRejection != null && activeDriveId == null && !multipleSessionsHeld) {
             finishService()
         }
-        return rejection
+        return finalRejection
     }
 
     private fun completed(
@@ -1117,6 +1170,7 @@ class DriveTrackingService : Service() {
 
     private suspend fun recordPointInternal(point: DrivePointEntity) {
         if (activeDriveId != point.driveId || isStopping) return
+        if (!accountStore.recordingAllowed(runtimeState?.ownerUserId)) return
 
         try {
             withContext(Dispatchers.IO) {
@@ -1298,6 +1352,12 @@ class DriveTrackingService : Service() {
             )
         }
 
+        val acceptedAccountRevision = try {
+            accountStore.requireCurrent(previous.ownerUserId, executingAccountRevision).revision
+        } catch (error: DriveOwnership.AccessException) {
+            return failed(error.code, error.message ?: "Native account context changed.")
+        }
+
         if (!isPaused) {
             if (recoveryBlocked || locationCallback == null) {
                 return failed(
@@ -1341,6 +1401,11 @@ class DriveTrackingService : Service() {
         acquireWakeLock()
         startLocationUpdates()
         val resumedAtElapsedMs = SystemClock.elapsedRealtime()
+        recordingAccountFailure(previous.ownerUserId, acceptedAccountRevision)?.let {
+            stopLocationUpdates()
+            releaseWakeLock()
+            return it
+        }
         val now = runtimeNowMs()
         val next = previous.copy(
             pausedAtMs = null,
@@ -1361,6 +1426,12 @@ class DriveTrackingService : Service() {
         }
 
         runtimeState = next
+        recordingAccountFailure(previous.ownerUserId, acceptedAccountRevision)?.let {
+            // Disk may have completed while a newer account transition arrived.
+            // Restore a durable pause before acknowledging any recording state.
+            pauseDriveInternal(driveId)
+            return it
+        }
         recoveryBlocked = false
         clearLiveError()
         isPaused = false
@@ -1610,6 +1681,15 @@ class DriveTrackingService : Service() {
             }
 
             RecoveryDecision.RESUME -> {
+                if (!accountStore.recordingAllowed(runtimeState?.ownerUserId)) {
+                    pauseDriveInternal(session.driveId)
+                    if (lastErrorCode != LiveErrorCodes.STATE_SAVE_FAILED) {
+                        setLiveError(LiveErrorCodes.RECOVERY_REQUIRED,
+                            "Confirm this drive's account in NJDrive50 or use notification Stop.")
+                    }
+                    updateNotification()
+                    return
+                }
                 if (!hasLocationPermission()) {
                     pauseDriveInternal(session.driveId)
 
@@ -2103,6 +2183,11 @@ class DriveTrackingService : Service() {
             return
         }
 
+        if (!accountStore.recordingAllowed(runtimeState?.ownerUserId)) {
+            enqueue(Command.Pause(driveId))
+            return
+        }
+
         if (sessionElapsedMs() >= DriveRecoveryRules.MAX_DURATION_MS) {
             enqueue(
                 Command.Stop(driveId, "Native 24-hour session limit reached.")
@@ -2277,7 +2362,7 @@ class DriveTrackingService : Service() {
         }
 
         val progress = if (hasBoundDrive) {
-            "$clockText · $mileageText"
+            "$clockText Â· $mileageText"
         } else {
             null
         }
@@ -2358,6 +2443,7 @@ class DriveTrackingService : Service() {
 
     override fun onDestroy() {
         isDestroying = true
+        if (runningService === this) runningService = null
         DriveCommandBridge.fail(
             inFlightRequestId,
             "COMMAND_OUTCOME_UNKNOWN",

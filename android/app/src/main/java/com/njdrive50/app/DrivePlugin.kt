@@ -59,6 +59,9 @@ class DrivePlugin : Plugin() {
 
     private val pendingCalls = ConcurrentHashMap<String, PluginCall>()
 
+    private data class PermissionStart(val call: PluginCall, val revision: String)
+    private val permissionStarts = ConcurrentHashMap<String, PermissionStart>()
+
     @Volatile
     private var destroyed = false
 
@@ -230,14 +233,23 @@ class DrivePlugin : Plugin() {
             return
         }
 
+        val account = try {
+            DriveAccountContextStore(context).requireCurrent(userId)
+        } catch (error: DriveOwnership.AccessException) {
+            call.reject(error.message, error.code)
+            return
+        }
+
         // A coarse-only grant is usable. The UI may separately explain
         // that precise location improves tracking quality.
         if (!hasLocationPermission()) {
-            requestPermissionForAlias(
-                "location",
-                call,
-                "locationPermsCallback"
-            )
+            permissionStarts[call.callbackId] = PermissionStart(call, account.revision)
+            try {
+                requestPermissionForAlias("location", call, "locationPermsCallback")
+            } catch (error: Exception) {
+                permissionStarts.remove(call.callbackId)
+                call.reject("Android could not request location permission.", "PERMISSION_REQUEST_FAILED")
+            }
             return
         }
 
@@ -246,12 +258,18 @@ class DrivePlugin : Plugin() {
             driveId = driveId,
             userId = userId,
             action = DriveTrackingService.ACTION_START,
-            expectedState = DriveCommandBridge.State.ACTIVE
+            expectedState = DriveCommandBridge.State.ACTIVE,
+            accountRevision = account.revision
         )
     }
 
     @PermissionCallback
     private fun locationPermsCallback(call: PluginCall) {
+        val pending = permissionStarts.remove(call.callbackId)
+        if (destroyed || pending == null) {
+            call.reject("The permission request is no longer current. Try Start again.", "ACCOUNT_CONTEXT_CHANGED")
+            return
+        }
         val driveId = requiredDriveId(call) ?: return
         val userId = requiredUserId(call) ?: return
 
@@ -268,7 +286,8 @@ class DrivePlugin : Plugin() {
             driveId = driveId,
             userId = userId,
             action = DriveTrackingService.ACTION_START,
-            expectedState = DriveCommandBridge.State.ACTIVE
+            expectedState = DriveCommandBridge.State.ACTIVE,
+            accountRevision = pending.revision
         )
     }
 
@@ -338,13 +357,28 @@ class DrivePlugin : Plugin() {
             }
         }
 
-        sendCommand(
-            call = call,
-            driveId = null,
-            userId = userId,
-            action = DriveTrackingService.ACTION_SET_ACCOUNT,
-            expectedState = null
-        )
+        if (destroyed) {
+            call.reject("Drive plugin is unavailable.", "PLUGIN_UNAVAILABLE")
+            return
+        }
+        val store = DriveAccountContextStore(context)
+        val account = store.begin(userId)
+        scope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO) { store.persist(account) }
+                if (!saved) {
+                    call.reject("A newer account transition replaced this request.", "ACCOUNT_CONTEXT_CHANGED")
+                    return@launch
+                }
+                sendCommand(call, null, userId, DriveTrackingService.ACTION_SET_ACCOUNT,
+                    null, account.revision)
+            } catch (cancelled: CancellationException) {
+                call.reject("Account setup was interrupted. Retry to confirm native state.", "COMMAND_OUTCOME_UNKNOWN")
+                throw cancelled
+            } catch (error: DriveOwnership.AccessException) {
+                call.reject(error.message, error.code)
+            }
+        }
     }
 
     private fun sendCommand(
@@ -352,10 +386,27 @@ class DrivePlugin : Plugin() {
         driveId: String?,
         userId: String?,
         action: String,
-        expectedState: DriveCommandBridge.State?
+        expectedState: DriveCommandBridge.State?,
+        accountRevision: String? = null
     ) {
         if (destroyed) {
             call.reject("Drive plugin is unavailable.", "PLUGIN_UNAVAILABLE")
+            return
+        }
+
+        val revision = try {
+            val store = DriveAccountContextStore(context)
+            if (action == DriveTrackingService.ACTION_SET_ACCOUNT) {
+                val current = store.current()
+                if (current.userId != userId || current.revision != accountRevision) {
+                    throw DriveOwnership.AccessException("ACCOUNT_CONTEXT_CHANGED", "A newer account context is active.")
+                }
+                current.revision
+            } else {
+                store.requireCurrent(userId, accountRevision).revision
+            }
+        } catch (error: DriveOwnership.AccessException) {
+            call.reject(error.message, error.code)
             return
         }
 
@@ -371,6 +422,7 @@ class DrivePlugin : Plugin() {
                     DriveTrackingService::class.java
                 ).apply {
                     this.action = action
+                    putExtra(DriveTrackingService.EXTRA_ACCOUNT_REVISION, revision)
 
                     putExtra(
                         DriveTrackingService.EXTRA_DRIVE_ID,
@@ -395,21 +447,25 @@ class DrivePlugin : Plugin() {
                     )
                 }
 
-                val component = if (
-                    action == DriveTrackingService.ACTION_START
-                ) {
-                    ContextCompat.startForegroundService(context, intent)
+                if (action == DriveTrackingService.ACTION_SET_ACCOUNT) {
+                    // No background service start is needed just to set an account.
+                    // A future service reads the durable boundary before recovery.
+                    if (!DriveTrackingService.deliverAccountContext(userId, revision, request.requestId)) {
+                        pendingCalls.remove(request.requestId)?.resolve(JSObject().apply { put("success", true) })
+                        return@launch
+                    }
                 } else {
-                    context.startService(intent)
-                }
-
-                if (component == null) {
-                    rejectPending(
-                        request.requestId,
-                        "Recording service could not be found.",
-                        "SERVICE_START_FAILED"
-                    )
-                    return@launch
+                    // Recheck after a coroutine dispatch before sending any command.
+                    DriveAccountContextStore(context).requireCurrent(userId, revision)
+                    val component = if (action == DriveTrackingService.ACTION_START) {
+                        ContextCompat.startForegroundService(context, intent)
+                    } else {
+                        context.startService(intent)
+                    }
+                    if (component == null) {
+                        rejectPending(request.requestId, "Recording service could not be found.", "SERVICE_START_FAILED")
+                        return@launch
+                    }
                 }
 
                 commandDispatched = true
@@ -487,6 +543,8 @@ class DrivePlugin : Plugin() {
                             ?.resolve(result)
                     }
                 }
+            } catch (access: DriveOwnership.AccessException) {
+                rejectPending(request.requestId, access.message ?: "Account context changed.", access.code)
             } catch (timeout: TimeoutCancellationException) {
                 // A timeout cancels waiting, not the service command.
                 // React must reconcile native state instead of saving
@@ -899,6 +957,10 @@ class DrivePlugin : Plugin() {
 
     override fun handleOnDestroy() {
         destroyed = true
+        for (pending in permissionStarts.values) {
+            pending.call.reject("Plugin closed before location permission completed.", "PLUGIN_UNAVAILABLE")
+        }
+        permissionStarts.clear()
 
         for (requestId in pendingCalls.keys) {
             rejectPending(

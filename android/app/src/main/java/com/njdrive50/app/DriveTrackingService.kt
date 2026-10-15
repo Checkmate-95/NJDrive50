@@ -20,6 +20,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.room.withTransaction
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationAvailability
 import com.google.android.gms.location.LocationCallback
@@ -63,9 +64,11 @@ class DriveTrackingService : Service() {
         const val ACTION_PAUSE = "PAUSE_DRIVE"
         const val ACTION_RESUME = "RESUME_DRIVE"
         const val ACTION_SET_ACCOUNT = "SET_DRIVE_ACCOUNT"
+        const val ACTION_DELETE_LOCAL_DATA = "DELETE_LOCAL_DRIVE_DATA"
 
         const val EXTRA_DRIVE_ID = "driveId"
         const val EXTRA_USER_ID = "userId"
+        const val EXTRA_DELETE_DRIVE_LOGS = "deleteDriveLogs"
         const val EXTRA_REQUEST_ID = "requestId"
 
         const val STALE_SESSION_THRESHOLD_MS =
@@ -100,6 +103,7 @@ class DriveTrackingService : Service() {
         data class Pause(val driveId: String) : Command()
         data class Resume(val driveId: String) : Command()
         data class SetAccount(val userId: String?) : Command()
+        data class DeleteLocalData(val userId: String, val deleteDriveLogs: Boolean) : Command()
         data class Record(val point: DrivePointEntity) : Command()
         data class Heartbeat(val driveId: String) : Command()
         data class Tick(val driveId: String) : Command()
@@ -224,6 +228,9 @@ class DriveTrackingService : Service() {
 
                             is Command.SetAccount ->
                                 setAccountInternal(command.userId)
+
+                            is Command.DeleteLocalData ->
+                                deleteLocalDataInternal(command.userId, command.deleteDriveLogs)
 
                             is Command.Record -> {
                                 recordPointInternal(command.point)
@@ -411,6 +418,19 @@ class DriveTrackingService : Service() {
                 }
             }
 
+            ACTION_DELETE_LOCAL_DATA -> {
+                if (userId == null) {
+                    DriveCommandBridge.fail(requestId, "AUTH_REQUIRED", "Sign in before deleting native drive data.")
+                    enqueue(Command.Idle, startId)
+                } else {
+                    enqueue(
+                        Command.DeleteLocalData(
+                            userId, intent.getBooleanExtra(EXTRA_DELETE_DRIVE_LOGS, true)
+                        ), startId, requestId, accountRequired = true, userId = userId
+                    )
+                }
+            }
+
             ACTION_SET_ACCOUNT -> {
                 enqueue(Command.SetAccount(userId), startId, requestId)
             }
@@ -456,6 +476,80 @@ class DriveTrackingService : Service() {
                 "Recording command could not be queued."
             )
         }
+    }
+
+    /** Mutations share the recording queue; Room and preferences need separate commits. */
+    private suspend fun deleteLocalDataInternal(
+        userId: String,
+        deleteDriveLogs: Boolean
+    ): DriveCommandBridge.Outcome {
+        val outcome = try {
+            if (activeDriveId != null &&
+                (runtimeState == null || runtimeState?.ownerUserId == userId)
+            ) {
+                throw ServiceCommandException(
+                    "DRIVE_STILL_ACTIVE", "Stop your unfinished drive before deleting data."
+                )
+            }
+            withContext(Dispatchers.IO) {
+                val database = DriveDatabase.getInstance(applicationContext)
+                val ownedIds = mutableListOf<String>()
+                for (driveId in runtimeStore.listDriveIds()) {
+                    when (val read = runtimeStore.readSafely(driveId)) {
+                        is DriveRuntimeRead.Unavailable -> throw ServiceCommandException(
+                            "RUNTIME_UNAVAILABLE", "Drive metadata could not be read. Try deletion again."
+                        )
+                        is DriveRuntimeRead.Valid -> {
+                            if (read.state.ownerUserId != userId) continue
+                            val session = dao.getSession(driveId)
+                            val finalized = dao.getFinalizedDrive(driveId)
+                            DriveOwnership.requireOwnedRuntime(
+                                driveId, userId, read, session?.startedAtMs ?: finalized?.startedAtMs
+                            )
+                            if (finalized != null && finalized.startedAtMs != read.state.startedAtMs) {
+                                throw ServiceCommandException(
+                                    "RUNTIME_INVALID", "Saved ownership does not match this drive."
+                                )
+                            }
+                            if (session?.status == "ACTIVE") {
+                                throw ServiceCommandException(
+                                    "DRIVE_STILL_ACTIVE", "Stop your unfinished drive before deleting data."
+                                )
+                            }
+                            ownedIds.add(driveId)
+                        }
+                        // Ownership cannot be inferred from unreadable or legacy records.
+                        DriveRuntimeRead.Missing, is DriveRuntimeRead.Corrupt -> Unit
+                    }
+                }
+                if (deleteDriveLogs) {
+                    database.withTransaction {
+                        for (driveId in ownedIds) {
+                            dao.deletePointsForDrive(driveId)
+                            dao.deleteFinalizedDrive(driveId)
+                            dao.deleteSession(driveId)
+                        }
+                    }
+                    // If this commit fails after Room, retained metadata makes
+                    // the same request retryable. Never acknowledge partial cleanup.
+                    for (driveId in ownedIds) runtimeStore.delete(driveId)
+                }
+            }
+            unfinishedSessionCount = null
+            completed(null, DriveCommandBridge.State.NONE)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: ServiceCommandException) {
+            failed(error.code, error.message ?: "Local drive deletion failed.")
+        } catch (error: DriveOwnership.AccessException) {
+            failed(error.code, error.message ?: "Local drive ownership could not be checked.")
+        } catch (error: Exception) {
+            Log.e(TAG, "Account drive deletion failed.", error)
+            failed("DELETE_FAILED", "Local drive data could not be deleted. Try again.")
+        }
+        if (activeDriveId == null && !multipleSessionsHeld) finishService()
+        else publishLiveStats()
+        return outcome
     }
 
     /** Updates account context without resuming or finalizing any drive. */

@@ -4,7 +4,7 @@ import { httpsCallable } from "firebase/functions";
 import { Capacitor } from "@capacitor/core";
 import { auth, functions } from "../firebase";
 import { useNav } from "../state/navStore";
-import { clearDriveHistory } from "../state/driveStore";
+import { deleteDriveHistoryForUser } from "../state/driveStore";
 import { resetActiveDriveStore } from "../state/activeDriveStore";
 import Drive from "../native/drive";
 
@@ -99,7 +99,7 @@ export default function DeleteData() {
   setStep("working");
 
   try {
-    // Native Room DB wipe must happen BEFORE the Firebase call — if the
+    // Native Room DB wipe must happen BEFORE the Firebase call â€” if the
     // native side rejects (e.g. a drive is currently ACTIVE), we want to
     // stop here rather than tell the server data was deleted when the
     // on-device drive_points/drive_sessions/finalized_drives tables
@@ -109,30 +109,36 @@ export default function DeleteData() {
       Capacitor.isNativePlatform()
     ) {
       try {
-        await Drive.deleteAllLocalData();
+        await Drive.deleteAllLocalData({ userId: user.uid, deleteDriveLogs });
       } catch (nativeError) {
         console.error("[Drive] deleteAllLocalData failed:", nativeError);
         setStep("idle");
         setErrorMessage(
-          "Please stop your active drive before deleting this data."
+          getErrorCode(nativeError) === "DRIVE_STILL_ACTIVE"
+            ? "Please stop your active drive before deleting this data."
+            : "Local drive deletion was not confirmed. Try again before continuing."
         );
         return;
       }
     }
 
+    if (auth.currentUser?.uid !== user.uid) {
+      throw new Error("The account changed during deletion.");
+    }
     const result = await requestDeleteData({
       deleteDriveLogs,
       deletePracticeSessions,
       deleteUploadedDocuments,
     });
 
-    // 🔥 LOCAL CLEARING — selective, based on checkboxes.
-    // "Uploaded documents and exports" has no on-device cache to clear —
+    // ðŸ”¥ LOCAL CLEARING â€” selective, based on checkboxes.
+    // "Uploaded documents and exports" has no on-device cache to clear â€”
     // uploaded paperwork and exports are stored server-side only, so this
     // category is handled entirely by the requestDeleteData() call above.
     if (deleteDriveLogs) {
-      clearDriveHistory({ removePersistedData: true });
+      await deleteDriveHistoryForUser(user.uid);
     }
+    if (auth.currentUser?.uid !== user.uid) return;
 
     if (deletePracticeSessions) {
       resetActiveDriveStore();
@@ -162,7 +168,7 @@ export default function DeleteData() {
             onClick={() => goBack("settings")}
             className="mb-3 inline-flex h-10 w-full items-center justify-center rounded-xl border border-[#08194A]/10 bg-[#F7F9FC] px-3 text-xs font-bold uppercase tracking-[0.14em] text-[#08194A]/70 transition hover:bg-[#EEF3FA]"
           >
-            ← Back to Settings
+            â† Back to Settings
           </button>
 
           <div className="mb-1 flex items-center justify-between gap-2">
@@ -191,15 +197,15 @@ export default function DeleteData() {
               Before you continue
             </p>
             <ul className="mt-2 space-y-1 text-xs leading-5 text-amber-700">
-              <li>• Deleting selected data does not delete your NJDrive50 account.</li>
-              <li>• Deleting selected data does not cancel your Google Play subscription.</li>
-              <li>• Deleted data may not be recoverable.</li>
+              <li>â€¢ Deleting selected data does not delete your NJDrive50 account.</li>
+              <li>â€¢ Deleting selected data does not cancel your Google Play subscription.</li>
+              <li>â€¢ Deleted data may not be recoverable.</li>
               <li>
-                • Some limited records may be retained where required for legal,
+                â€¢ Some limited records may be retained where required for legal,
                 security, fraud-prevention, billing, or compliance reasons.
               </li>
               <li>
-                • For full account deletion, use the separate Delete Account option.
+                â€¢ For full account deletion, use the separate Delete Account option.
               </li>
             </ul>
           </div>
@@ -270,10 +276,10 @@ export default function DeleteData() {
                 What is not deleted here
               </p>
               <ul className="mt-2 space-y-1 text-xs leading-5 text-[#08194A]/72">
-                <li>• Your NJDrive50 account</li>
-                <li>• Your authentication sign-in credentials</li>
-                <li>• Your Google Play billing or subscription records</li>
-                <li>• Any data not included in the selected categories above</li>
+                <li>â€¢ Your NJDrive50 account</li>
+                <li>â€¢ Your authentication sign-in credentials</li>
+                <li>â€¢ Your Google Play billing or subscription records</li>
+                <li>â€¢ Any data not included in the selected categories above</li>
               </ul>
             </div>
 

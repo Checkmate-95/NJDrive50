@@ -105,27 +105,39 @@ export default function DeleteAccount() {
         await reauthenticateWithCredential(user, credential)
       }
 
-      // Native Room DB wipe must happen BEFORE the Firebase call — if the
+      // Native Room DB wipe must happen BEFORE the Firebase call â€” if the
       // native side rejects (e.g. a drive is currently ACTIVE), we want to
       // stop here rather than tell the user the account was deleted when
       // on-device drive_points/drive_sessions/finalized_drives tables
       // were never touched.
       if (Capacitor.isNativePlatform()) {
         try {
-          await Drive.deleteAllLocalData()
+          await Drive.deleteAllLocalData({ userId: user.uid })
         } catch (nativeError) {
           console.error("[Drive] deleteAllLocalData failed:", nativeError)
           setStep("idle")
           setErrorMessage(
-            "Please stop your active drive before deleting your account."
+            getErrorCode(nativeError) === "DRIVE_STILL_ACTIVE"
+              ? "Please stop your active drive before deleting your account."
+              : "Local drive deletion was not confirmed. Try again before continuing."
           )
           return
         }
       }
 
+      if (auth.currentUser?.uid !== user.uid) {
+        throw new Error("The account changed during deletion.")
+      }
+      // Complete local cleanup while the account is still available for retry.
+      await clearLocalSessionState({ userId: user.uid, email })
+      if (auth.currentUser?.uid !== user.uid) {
+        throw new Error("The account changed during deletion.")
+      }
       const result = await deleteMyAccount({ confirmDelete: true })
-
-      await clearLocalSessionState()
+      if (result.data?.success !== true) {
+        throw new Error("Account deletion was not confirmed.")
+      }
+      if (auth.currentUser && auth.currentUser.uid !== user.uid) return
 
       setPassword("")
       setSuccessMessage(
@@ -134,8 +146,8 @@ export default function DeleteAccount() {
       )
       setStep("success")
 
-      await auth.signOut()
-      setScreen("dataClearedFull")
+      if (auth.currentUser?.uid === user.uid) await auth.signOut()
+      if (!auth.currentUser) setScreen("dataClearedFull")
     } catch (error) {
       const code = getErrorCode(error)
 
@@ -157,7 +169,7 @@ export default function DeleteAccount() {
             onClick={() => goBack("settings")}
             className="mb-3 inline-flex h-10 w-full items-center justify-center rounded-xl border border-[#08194A]/10 bg-[#F7F9FC] px-3 text-xs font-bold uppercase tracking-[0.14em] text-[#08194A]/70 transition hover:bg-[#EEF3FA]"
           >
-            ← Back to Settings
+            â† Back to Settings
           </button>
 
           <div className="mb-1 flex items-center justify-between gap-2">
@@ -186,13 +198,13 @@ export default function DeleteAccount() {
               What happens when you delete your account
             </p>
             <ul className="mt-2 space-y-1 text-xs leading-5 text-red-700">
-              <li>• Your NJDrive50 account will be permanently deleted.</li>
-              <li>• Your access to sign in and use account-based features will be removed.</li>
+              <li>â€¢ Your NJDrive50 account will be permanently deleted.</li>
+              <li>â€¢ Your access to sign in and use account-based features will be removed.</li>
               <li>
-                • Your associated app data will be deleted, except where limited retention is
+                â€¢ Your associated app data will be deleted, except where limited retention is
                 required for legal, security, fraud-prevention, or compliance reasons.
               </li>
-              <li>• This action cannot be undone.</li>
+              <li>â€¢ This action cannot be undone.</li>
             </ul>
           </div>
 

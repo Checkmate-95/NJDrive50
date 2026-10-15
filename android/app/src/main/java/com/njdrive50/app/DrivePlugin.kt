@@ -388,6 +388,13 @@ class DrivePlugin : Plugin() {
                     )
                 }
 
+                if (action == DriveTrackingService.ACTION_DELETE_LOCAL_DATA) {
+                    intent.putExtra(
+                        DriveTrackingService.EXTRA_DELETE_DRIVE_LOGS,
+                        call.getBoolean("deleteDriveLogs") ?: true
+                    )
+                }
+
                 val component = if (
                     action == DriveTrackingService.ACTION_START
                 ) {
@@ -408,7 +415,8 @@ class DrivePlugin : Plugin() {
                 commandDispatched = true
 
                 val timeoutMs = if (
-                    action == DriveTrackingService.ACTION_STOP
+                    action == DriveTrackingService.ACTION_STOP ||
+                    action == DriveTrackingService.ACTION_DELETE_LOCAL_DATA
                 ) {
                     STOP_TIMEOUT_MS
                 } else {
@@ -859,55 +867,17 @@ class DrivePlugin : Plugin() {
 
     @PluginMethod
     fun deleteAllLocalData(call: PluginCall) {
-        if (destroyed) {
-            call.reject("Drive plugin is unavailable.", "PLUGIN_UNAVAILABLE")
+        val userId = requiredUserId(call) ?: return
+        val raw = call.data.opt("deleteDriveLogs")
+        if (raw != null && raw != JSONObject.NULL && raw !is Boolean) {
+            call.reject("deleteDriveLogs must be a boolean.", "INVALID_ARGUMENT")
             return
         }
-
-        scope.launch {
-            try {
-                val deleted = withContext(Dispatchers.IO) {
-                    val dao = DriveDatabase.getInstance(context).driveDao()
-
-                    if (dao.getActiveSession() != null) {
-                        false
-                    } else {
-                        // Deletion serialization and runtime metadata
-                        // cleanup remain a separate pending change.
-                        dao.deleteAllPoints()
-                        dao.deleteAllSessions()
-                        dao.deleteAllFinalizedDrives()
-                        true
-                    }
-                }
-
-                if (!deleted) {
-                    call.reject(
-                        "Stop your unfinished drive before deleting data.",
-                        "DRIVE_STILL_ACTIVE"
-                    )
-                    return@launch
-                }
-
-                call.resolve(
-                    JSObject().apply {
-                        put("success", true)
-                    }
-                )
-            } catch (cancelled: CancellationException) {
-                call.reject(
-                    "Local data deletion was interrupted.",
-                    "DELETE_INTERRUPTED"
-                )
-                throw cancelled
-            } catch (error: Exception) {
-                Log.e(TAG, "Local data deletion failed.", error)
-                call.reject(
-                    "Local drive data could not be deleted.",
-                    "DELETE_FAILED"
-                )
-            }
-        }
+        sendCommand(
+            call = call, driveId = null, userId = userId,
+            action = DriveTrackingService.ACTION_DELETE_LOCAL_DATA,
+            expectedState = null
+        )
     }
 
     private fun FinalizedDriveEntity.toJSObject(): JSObject {

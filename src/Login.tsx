@@ -1,38 +1,9 @@
 import { useState, useEffect, useRef } from "react";
 import { signInWithEmailAndPassword } from "firebase/auth";
-import { Preferences } from "@capacitor/preferences";
+import { getRememberedEmail, setRememberedEmail, removeRememberedEmail } from "./utils/devReset";
 
 import { auth } from "./firebase";
 import { useNav } from "./state/navStore";
-
-const REMEMBER_EMAIL_KEY = "njdrive50_remembered_email";
-
-// Cross-platform storage helpers — Capacitor's web implementation
-// already falls back to localStorage on desktop/browser, so no manual fallback needed.
-async function getRememberedEmail(): Promise<string | null> {
-  try {
-    const { value } = await Preferences.get({ key: REMEMBER_EMAIL_KEY });
-    return value;
-  } catch {
-    return null;
-  }
-}
-
-async function setRememberedEmail(email: string): Promise<void> {
-  try {
-    await Preferences.set({ key: REMEMBER_EMAIL_KEY, value: email });
-  } catch {
-    /* silent */
-  }
-}
-
-async function removeRememberedEmail(): Promise<void> {
-  try {
-    await Preferences.remove({ key: REMEMBER_EMAIL_KEY });
-  } catch {
-    /* silent */
-  }
-}
 
 function getFirebaseErrorCode(err: unknown): string {
   if (
@@ -124,7 +95,7 @@ export default function Login() {
         await removeRememberedEmail();
       }
 
-      // Do nothing — startupController handles navigation via onAuthStateChanged
+      // Do nothing â€” startupController handles navigation via onAuthStateChanged
     } catch (err: unknown) {
       setError(getFriendlyError(getFirebaseErrorCode(err)));
       passwordRef.current?.focus();
@@ -203,7 +174,7 @@ export default function Login() {
                   aria-describedby={error ? "login-error" : undefined}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
+                  placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
                   className="w-full rounded-xl border border-[#08194A]/10 bg-[#F7F9FC] px-4 py-3 pr-11 text-sm text-[#08194A] placeholder-[#08194A]/30 outline-none transition focus:border-[#08194A]/40 focus:ring-2 focus:ring-[#08194A]/10"
                 />
                 <button
@@ -281,7 +252,7 @@ export default function Login() {
               disabled={loading}
               className="min-h-[48px] w-full rounded-xl bg-[#08194A] px-4 py-3 text-sm font-extrabold text-white transition hover:bg-[#0A1E5E] disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {loading ? "Signing in…" : "Sign In"}
+              {loading ? "Signing inâ€¦" : "Sign In"}
             </button>
           </form>
         </div>

@@ -31,7 +31,7 @@ const defaultProfile: Profile = {
   profileComplete: false,
 }
 
-// ⭐ Always freeze — this object is shared across every "empty" read.
+// â­ Always freeze â€” this object is shared across every "empty" read.
 // Freezing only in dev left production callers able to silently mutate
 // the shared default, corrupting the empty state app-wide.
 function freezeProfile(profile: Profile): Profile {
@@ -181,7 +181,7 @@ function migrateLegacyProfileIfNeeded(userId: string): void {
       const migratedProfile = normalizeProfile(JSON.parse(legacyProfileRaw))
       window.localStorage.setItem(scopedProfileKey, JSON.stringify(migratedProfile))
 
-      // ⭐ Remove the legacy key so a different user signing in on the
+      // â­ Remove the legacy key so a different user signing in on the
       // same device doesn't also inherit this profile.
       window.localStorage.removeItem(PROFILE_KEY_PREFIX)
 
@@ -200,7 +200,7 @@ function migrateLegacyProfileIfNeeded(userId: string): void {
     if (!hasScopedPhoto && legacyPhotoRaw) {
       window.localStorage.setItem(scopedPhotoKey, legacyPhotoRaw)
 
-      // ⭐ Same cleanup for the legacy photo key.
+      // â­ Same cleanup for the legacy photo key.
       window.localStorage.removeItem(PHOTO_KEY_PREFIX)
 
       if (isDev) {
@@ -224,7 +224,7 @@ function migrateLegacyProfileIfNeeded(userId: string): void {
       cachedProfileSnapshot = migrated
 
       if (isDev) {
-        console.log("[profileStore] Migrated existing scoped profile → isOnboarded: true")
+        console.log("[profileStore] Migrated existing scoped profile â†’ isOnboarded: true")
       }
     } catch {
       // silent fail
@@ -258,6 +258,17 @@ export function resetProfileStore(): void {
   emitProfileChange()
 }
 
+/** Removes only this account's profile and photo; storage errors remain visible. */
+export function deleteProfileDataForUser(userId: string): void {
+  if (!userId.trim()) throw new Error("A user ID is required for profile cleanup.")
+  if (typeof window === "undefined") throw new Error("Local profile storage is unavailable.")
+  const profileKey = getProfileStorageKey(userId)
+  const photoKey = getPhotoStorageKey(userId)
+  if (profileKey) window.localStorage.removeItem(profileKey)
+  if (photoKey) window.localStorage.removeItem(photoKey)
+  if (activeUserId === userId) resetProfileStore()
+}
+
 export function getActiveProfileUser(): string | null {
   return activeUserId
 }
@@ -283,7 +294,7 @@ export function setTeenPhoto(url: string): boolean {
   }
 
   if (normalized.startsWith("blob:")) {
-    if (isDev) console.warn("setTeenPhoto rejected blob: URL — not persistable across sessions")
+    if (isDev) console.warn("setTeenPhoto rejected blob: URL â€” not persistable across sessions")
     return false
   }
 

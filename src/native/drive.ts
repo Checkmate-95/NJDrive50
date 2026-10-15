@@ -283,7 +283,11 @@ export interface NativeDrivePlugin {
     limit?: number
   }): Promise<NativeFinalizedDrivePage>
 
-  deleteAllLocalData(): Promise<DeleteAllLocalDataResult>
+  // Serialized with recording. Deletes only drives owned by this UID.
+  // False validates that this account has no unfinished drive and keeps history.
+  deleteAllLocalData(options: NativeDriveReadOptions & {
+    deleteDriveLogs?: boolean
+  }): Promise<DeleteAllLocalDataResult>
 }
 
 // On the web build there is no native implementation, so every call

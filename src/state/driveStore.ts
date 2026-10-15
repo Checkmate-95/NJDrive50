@@ -647,6 +647,26 @@ export function replaceDriveHistory(next: DriveEntry[]): void {
   void saveHistoryToStorage()
 }
 
+/** Awaited account cleanup. Invalidates old writes without touching another account. */
+export async function deleteDriveHistoryForUser(userId: string): Promise<void> {
+  if (!userId.trim()) throw new Error("A user ID is required for history cleanup.")
+  if (!isBrowser()) throw new Error("Local history storage is unavailable.")
+  storageEpochs.set(userId, storageEpoch(userId) + 1)
+  if (activeUserId === userId) {
+    ++historyGeneration
+    ++historyLoadId
+    driveHistory = []
+    cachedSnapshot = []
+    emitDriveHistoryChange()
+  }
+  const key = getHistoryStorageKey(userId)
+  if (!key) throw new Error("An account history key is required.")
+  await queueStorageWrite(async () => {
+    localStorage.removeItem(key)
+    await deleteAllDriveBlobPayloadsForUser(userId)
+  })
+}
+
 export function clearDriveHistory(options?: {
   removePersistedData?: boolean
 }): void {

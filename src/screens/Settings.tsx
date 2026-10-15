@@ -5,6 +5,8 @@ import { useSettingsStore } from "../state/settingsStore"
 import { clearLocalSessionState } from "../utils/devReset"
 import { auth } from "../firebase"
 import { signOut } from "firebase/auth"
+import { Capacitor } from "@capacitor/core"
+import Drive, { getDriveErrorCode } from "../native/drive"
 
 export default function Settings() {
   const { setScreen, goBack } = useNav()
@@ -21,9 +23,29 @@ export default function Settings() {
   const [signOutError, setSignOutError] = useState("")
   const [signingOut, setSigningOut] = useState(false)
 
-    const handleDevReset = async () => {
-    await clearLocalSessionState()
-    setScreen("login")
+  const handleDevReset = async () => {
+    const user = auth.currentUser
+    if (!isDev || !user || signingOut) return
+    setSignOutError("")
+    setSigningOut(true)
+    try {
+      if (Capacitor.isNativePlatform()) {
+        await Drive.deleteAllLocalData({ userId: user.uid })
+      }
+      if (auth.currentUser?.uid !== user.uid) return
+      await clearLocalSessionState({ userId: user.uid, email: user.email })
+      if (auth.currentUser?.uid === user.uid) await signOut(auth)
+      if (!auth.currentUser) setScreen("login")
+    } catch (error) {
+      console.error("Account dev reset failed:", error)
+      setSignOutError(
+        getDriveErrorCode(error) === "DRIVE_STILL_ACTIVE"
+          ? "Stop your unfinished drive before resetting this account."
+          : "Account reset was not completed. Please try again."
+      )
+    } finally {
+      setSigningOut(false)
+    }
   }
 
   const handleSignOut = async () => {
@@ -49,7 +71,7 @@ export default function Settings() {
             onClick={() => goBack()}
             className="mb-3 inline-flex h-9 w-full items-center justify-center rounded-xl border border-[#08194A]/10 bg-[#F7F9FC] px-3 text-xs font-bold uppercase tracking-[0.14em] text-[#08194A]/70 transition hover:bg-[#EEF3FA]"
           >
-            ← Back
+            â† Back
           </button>
 
           <div className="mb-1 flex items-center justify-between">
@@ -209,7 +231,7 @@ export default function Settings() {
                 className="flex h-11 w-full items-center justify-between px-4 text-sm font-bold text-[#08194A] transition hover:bg-[#EEF3FA]"
               >
                 <span>Privacy Policy</span>
-                <span className="text-[#08194A]/30">›</span>
+                <span className="text-[#08194A]/30">â€º</span>
               </button>
               <button
                 type="button"
@@ -217,7 +239,7 @@ export default function Settings() {
                 className="flex h-11 w-full items-center justify-between px-4 text-sm font-bold text-[#08194A] transition hover:bg-[#EEF3FA]"
               >
                 <span>Terms of Use</span>
-                <span className="text-[#08194A]/30">›</span>
+                <span className="text-[#08194A]/30">â€º</span>
               </button>
             </div>
           </CompactCard>
@@ -233,7 +255,7 @@ export default function Settings() {
                 </p>
               </div>
               <ActionButton
-                label="Dev Reset — Wipe All Data"
+                label="Dev Reset — Clear This Account"
                 tone="danger"
                 onClick={handleDevReset}
               />
@@ -272,7 +294,7 @@ function CompactCard({
             {eyebrow}
           </span>
         )}
-        <span className="text-[10px] text-[#08194A]/20">·</span>
+        <span className="text-[10px] text-[#08194A]/20">Â·</span>
         <h2 className="text-sm font-extrabold tracking-tight text-[#08194A]">
           {title}
         </h2>

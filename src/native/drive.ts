@@ -1,5 +1,7 @@
 // src/native/drive.ts
 import { registerPlugin } from '@capacitor/core'
+import { beginNativeHistoryDeletion } from '../state/driveStore'
+import type { DriveEntry, RouteCoord, NightCalcMode } from '../state/driveStore'
 
 export type DriveVerificationStatus =
   | 'VERIFIED'
@@ -292,6 +294,111 @@ export interface NativeDrivePlugin {
 
 // On the web build there is no native implementation, so every call
 // rejects. Guard calls with Capacitor.isNativePlatform().
-const Drive = registerPlugin<NativeDrivePlugin>('Drive')
+const nativePlugin = registerPlugin<NativeDrivePlugin>('Drive')
+const Drive: NativeDrivePlugin = new Proxy(nativePlugin, {
+  get(target, property, receiver) {
+    if (property === 'deleteAllLocalData') {
+      return async (options: Parameters<NativeDrivePlugin['deleteAllLocalData']>[0]) => {
+        const release = beginNativeHistoryDeletion(options.userId)
+        try { return await target.deleteAllLocalData(options) } finally { release() }
+      }
+    }
+    return Reflect.get(target, property, receiver)
+  },
+})
+
+function safeNumber(value: unknown): number {
+  const number = Number(value)
+  return Number.isFinite(number) ? number : 0
+}
+
+// -----------------------------------------------------------------
+// Native FinalizedDrive -> DriveEntry mapping.
+// Native is the source of truth for duration/day-night/distance
+// (it survives backgrounding and the JS GPS kill); fields it doesn't
+// carry (weather, photo) come from the UI session. Android routes are native.
+// -----------------------------------------------------------------
+export function mapFinalizedDriveToEntry(
+  finalized: FinalizedDrive,
+  fallback: {
+    weather: string | null
+    startCoord: RouteCoord | null
+    routeCoords: RouteCoord[]
+    liveMiles: number
+  } = { weather: null, startCoord: null, routeCoords: [], liveMiles: 0 }
+): DriveEntry {
+  const totalDurationHours = finalized.durationMs / 3_600_000
+  const dayDurationHours = finalized.dayDurationMs / 3_600_000
+  const nightDurationHours = finalized.nightDurationMs / 3_600_000
+  const unverifiedDurationHours = Math.max(
+    0, finalized.durationMs - finalized.dayDurationMs - finalized.nightDurationMs
+  ) / 3_600_000
+
+  const miles =
+    finalized.distanceMeters !== null
+      ? finalized.distanceMeters / 1609.344
+      : safeNumber(fallback.liveMiles)
+
+  let nightCalcMode: NightCalcMode
+  let isVerifiedDay = false
+  let needsReview = false
+
+  switch (finalized.verificationStatus) {
+    case "VERIFIED":
+      nightCalcMode = "solar"
+      isVerifiedDay = finalized.driveType === "DAY_ONLY"
+      break
+    case "ESTIMATED":
+      nightCalcMode = "estimated"
+      break
+    case "INCOMPLETE":
+    default:
+      nightCalcMode = "unverified"
+      needsReview = true
+      break
+  }
+
+  // Native sums exclude explicit pauses. Whole-session wall-clock ranges
+  // would include those pauses, so ranges remain unknown in this contract.
+  const dayRangeStartMs: number | null = null
+  const dayRangeEndMs: number | null = null
+  const nightRangeStartMs: number | null = null
+  const nightRangeEndMs: number | null = null
+
+  return {
+    id: finalized.driveId,
+    startTime: new Date(finalized.startedAtMs).toISOString(),
+    endTime: new Date(finalized.endedAtMs).toISOString(),
+
+    totalDurationHours,
+    dayDurationHours,
+    nightDurationHours,
+    unverifiedDurationHours,
+
+    verifiedNightDurationHours:
+      finalized.verificationStatus === "VERIFIED" ? nightDurationHours : 0,
+    nightCalcMode,
+    isVerifiedDay,
+    needsReview: needsReview || unverifiedDurationHours > 0,
+
+    dayRangeStartMs,
+    dayRangeEndMs,
+    nightRangeStartMs,
+    nightRangeEndMs,
+
+    locationEstimated: !fallback.startCoord,
+
+    source: "timer",
+    miles: safeNumber(miles),
+    milesSource: "gps-accumulated",
+
+    weather: fallback.weather,
+    routeCoords: fallback.routeCoords,
+
+    startLatitude: fallback.startCoord?.lat ?? null,
+    startLongitude: fallback.startCoord?.lng ?? null,
+  }
+}
+
 
 export default Drive

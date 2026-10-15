@@ -1,7 +1,10 @@
 import { Capacitor } from '@capacitor/core'
 import { App as CapacitorApp } from '@capacitor/app'
 import { auth } from '../firebase'
-import Drive, { getDriveErrorCode } from './drive'
+import Drive, { getDriveErrorCode, mapFinalizedDriveToEntry } from './drive'
+import type { NativeFinalizedDriveCursor } from './drive'
+import { getNativeHistoryContext, nativeHistoryContextIsCurrent,
+  getNativeImportStatus, saveNativeDriveToHistory } from '../state/driveStore'
 import { useActiveDriveStore } from '../state/activeDriveStore'
 
 let generation = 0
@@ -14,6 +17,81 @@ let removeVisibilityListener: (() => void) | null = null
 let inFlight: Promise<void> | null = null
 let refreshRequested = false
 let lastReadAt = 0
+let importInFlight: Promise<void> | null = null
+let importCursor: NativeFinalizedDriveCursor | null = null
+let importRequested = true
+let lastImportAttemptAt = -Infinity
+const IMPORT_INTERVAL_MS = 30_000
+
+/** Background history reconciliation is independent of the current screen. */
+export function refreshNativeFinalizedHistory(force = false): Promise<void> {
+  if (force) importRequested = true
+  if (!Capacitor.isNativePlatform() || !accountUid || !foreground) return Promise.resolve()
+  const store = useActiveDriveStore.getState()
+  // Route queries must not compete with an active recording or command.
+  if (store.nativeCommandCount > 0 || store.nativeStats?.state === 'ACTIVE' ||
+      store.nativeStats?.state === 'STOPPING') return Promise.resolve()
+  if (importInFlight) return importInFlight
+  if (!importRequested && now() - lastImportAttemptAt < IMPORT_INTERVAL_MS) return Promise.resolve()
+  const token = generation
+  const userId = accountUid
+  const task = (async () => {
+    try {
+      const context = getNativeHistoryContext(userId)
+      const current = () => accountIsCurrent(token, userId) && foreground &&
+        nativeHistoryContextIsCurrent(context)
+      importRequested = false
+      lastImportAttemptAt = now()
+      let cursor = importCursor
+      // Bound each pass; continue remaining pages on a later timer tick.
+      for (let pageNumber = 0; pageNumber < 2; pageNumber++) {
+        if (!current()) return
+        const page = await Drive.listFinalizedDrives({ userId, cursor, limit: 25 })
+        if (!current()) return
+        for (const finalized of page.drives) {
+          if (!current()) return
+          if (useActiveDriveStore.getState().nativeCommandCount > 0 ||
+              useActiveDriveStore.getState().nativeStats?.state === 'ACTIVE') return
+          if (getNativeImportStatus(context, finalized.driveId) !== 'pending') continue
+          let routeCoords: Awaited<ReturnType<typeof Drive.getDriveRoute>>['routeCoords'] = []
+          let routeComplete = finalized.pointCount === 0
+          if (!routeComplete) {
+            try {
+              const route = await Drive.getDriveRoute({ userId, driveId: finalized.driveId, maxPoints: 1_000 })
+              if (!current()) return
+              routeCoords = route.routeCoords
+              routeComplete = true
+            } catch (error) {
+              if (!current()) return
+              console.warn('[Drive] Saved route import will be retried.', error)
+            }
+          }
+          if (!current()) return
+          await saveNativeDriveToHistory(mapFinalizedDriveToEntry(finalized, {
+            weather: null, startCoord: routeCoords[0] ?? null, routeCoords, liveMiles: 0,
+          }), context, routeComplete)
+          if (!current()) return
+        }
+        cursor = page.nextCursor
+        if (!cursor) break
+      }
+      if (current()) {
+        importCursor = cursor
+        importRequested = cursor !== null
+      }
+    } catch (error) {
+      if (!accountIsCurrent(token, userId)) return
+      importCursor = null
+      importRequested = false
+      lastImportAttemptAt = now()
+      // Native rows remain available; a storage failure is never a recording error.
+      console.warn('[Drive] Native history import will be retried.', error)
+    }
+  })()
+  importInFlight = task
+  void task.then(() => { if (importInFlight === task) importInFlight = null })
+  return task
+}
 
 function now(): number {
   return typeof performance !== 'undefined' ? performance.now() : 0
@@ -43,7 +121,10 @@ export function refreshNativeDriveState(): Promise<void> {
         const stats = await Drive.getLiveStats({ userId })
         if (!accountIsCurrent(token, userId) || !foreground || revision !== readRevision) continue
         lastReadAt = now()
+        const previous = useActiveDriveStore.getState().nativeStats
         useActiveDriveStore.getState().applyNativeStats(stats, userId)
+        if (stats.state === 'NONE' && previous?.state !== 'NONE') importRequested = true
+        void refreshNativeFinalizedHistory()
       } catch (error) {
         if (!accountIsCurrent(token, userId) || !foreground || revision !== readRevision) continue
         const code = getDriveErrorCode(error)
@@ -83,6 +164,7 @@ export async function runNativeDriveCommand<T>(command: () => Promise<T>): Promi
     ++revision
     useActiveDriveStore.getState().endNativeCommand()
     await refreshNativeDriveState()
+    void refreshNativeFinalizedHistory(true)
   }
 }
 
@@ -91,6 +173,9 @@ export function stopNativeDriveSync(): void {
   ++revision
   accountUid = null
   refreshRequested = false
+  importCursor = null
+  importRequested = true
+  lastImportAttemptAt = -Infinity
   if (timer !== null) clearInterval(timer)
   timer = null
   removeAppListener?.()
@@ -109,12 +194,16 @@ export function startNativeDriveSync(userId: string): void {
   const token = generation
 
   // A previous account's pending read must settle before the new account reads.
-  const initial = inFlight ?? Promise.resolve()
+  const initial = Promise.all([inFlight, importInFlight])
   void initial.then(() => {
-    if (accountIsCurrent(token, userId)) void refreshNativeDriveState()
+    if (accountIsCurrent(token, userId)) {
+      void refreshNativeDriveState()
+      void refreshNativeFinalizedHistory(true)
+    }
   })
   timer = setInterval(() => {
     if (!foreground || !accountIsCurrent(token, userId)) return
+    void refreshNativeFinalizedHistory()
     const idle = useActiveDriveStore.getState().nativeStats?.state === 'NONE'
     if (idle && now() - lastReadAt < 5_000) return
     void refreshNativeDriveState()
@@ -123,7 +212,10 @@ export function startNativeDriveSync(userId: string): void {
   void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
     if (!accountIsCurrent(token, userId)) return
     foreground = isActive
-    if (isActive) void refreshNativeDriveState()
+    if (isActive) {
+      void refreshNativeDriveState()
+      void refreshNativeFinalizedHistory(true)
+    }
   }).then((handle) => {
     if (!accountIsCurrent(token, userId)) {
       void handle.remove()
@@ -138,7 +230,10 @@ export function startNativeDriveSync(userId: string): void {
     const onVisibility = () => {
       if (!accountIsCurrent(token, userId)) return
       foreground = !document.hidden
-      if (foreground) void refreshNativeDriveState()
+      if (foreground) {
+        void refreshNativeDriveState()
+        void refreshNativeFinalizedHistory(true)
+      }
     }
     document.addEventListener('visibilitychange', onVisibility)
     removeVisibilityListener = () => document.removeEventListener('visibilitychange', onVisibility)

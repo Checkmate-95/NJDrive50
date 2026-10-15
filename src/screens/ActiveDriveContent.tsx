@@ -12,10 +12,9 @@ import { Geolocation } from "@capacitor/geolocation"
 
 import BackgroundLocationDisclosure from "../components/BackgroundLocationDisclosure"
 import { fetchWeather } from "../services/weather"
-import Drive, { getDriveErrorCode } from "../native/drive"
+import Drive, { getDriveErrorCode, mapFinalizedDriveToEntry } from "../native/drive"
 import { runNativeDriveCommand } from "../native/nativeDriveSync"
 import { auth } from "../firebase"
-import type { FinalizedDrive } from "../native/drive"
 import { createPortal } from "react-dom"
 
 import {
@@ -31,7 +30,7 @@ import {
 } from "../engine/solarEngine"
 
 import type { Screen } from "../App"
-import { saveDrive } from "../state/driveStore"
+import { saveDrive, getNativeHistoryContext, saveNativeDriveToHistory } from "../state/driveStore"
 import type { DriveEntry, NightCalcMode } from "../state/driveStore"
 
 import DriveDashboard from "./DriveDashboard"
@@ -206,93 +205,6 @@ async function ensureNativeNotificationPermission(): Promise<boolean> {
   }
 }
 
-// -----------------------------------------------------------------
-// Native FinalizedDrive -> DriveEntry mapping.
-// Native is the source of truth for duration/day-night/distance
-// (it survives backgrounding and the JS GPS kill); fields it doesn't
-// carry (weather, photo) come from the UI session. Android routes are native.
-// -----------------------------------------------------------------
-function mapFinalizedDriveToEntry(
-  finalized: FinalizedDrive,
-  fallback: {
-    weather: string | null
-    startCoord: RouteCoord | null
-    routeCoords: RouteCoord[]
-    liveMiles: number
-  }
-): DriveEntry {
-  const totalDurationHours = finalized.durationMs / 3_600_000
-  const dayDurationHours = finalized.dayDurationMs / 3_600_000
-  const nightDurationHours = finalized.nightDurationMs / 3_600_000
-  const unverifiedDurationHours = Math.max(
-    0, finalized.durationMs - finalized.dayDurationMs - finalized.nightDurationMs
-  ) / 3_600_000
-
-  const miles =
-    finalized.distanceMeters !== null
-      ? finalized.distanceMeters / 1609.344
-      : safeNumber(fallback.liveMiles)
-
-  let nightCalcMode: NightCalcMode
-  let isVerifiedDay = false
-  let needsReview = false
-
-  switch (finalized.verificationStatus) {
-    case "VERIFIED":
-      nightCalcMode = "solar"
-      isVerifiedDay = finalized.driveType === "DAY_ONLY"
-      break
-    case "ESTIMATED":
-      nightCalcMode = "estimated"
-      break
-    case "INCOMPLETE":
-    default:
-      nightCalcMode = "unverified"
-      needsReview = true
-      break
-  }
-
-  // Native sums exclude explicit pauses. Whole-session wall-clock ranges
-  // would include those pauses, so ranges remain unknown in this contract.
-  const dayRangeStartMs: number | null = null
-  const dayRangeEndMs: number | null = null
-  const nightRangeStartMs: number | null = null
-  const nightRangeEndMs: number | null = null
-
-  return {
-    id: finalized.driveId,
-    startTime: new Date(finalized.startedAtMs).toISOString(),
-    endTime: new Date(finalized.endedAtMs).toISOString(),
-
-    totalDurationHours,
-    dayDurationHours,
-    nightDurationHours,
-    unverifiedDurationHours,
-
-    verifiedNightDurationHours:
-      finalized.verificationStatus === "VERIFIED" ? nightDurationHours : 0,
-    nightCalcMode,
-    isVerifiedDay,
-    needsReview: needsReview || unverifiedDurationHours > 0,
-
-    dayRangeStartMs,
-    dayRangeEndMs,
-    nightRangeStartMs,
-    nightRangeEndMs,
-
-    locationEstimated: !fallback.startCoord,
-
-    source: "timer",
-    miles: safeNumber(miles),
-    milesSource: "gps-accumulated",
-
-    weather: fallback.weather,
-    routeCoords: fallback.routeCoords,
-
-    startLatitude: fallback.startCoord?.lat ?? null,
-    startLongitude: fallback.startCoord?.lng ?? null,
-  }
-}
 
 function ActiveDriveContent({
   setScreen,
@@ -328,8 +240,8 @@ function ActiveDriveContent({
   } = useActiveDriveStore()
 
   // driveId now lives in the persisted store (session.driveId), not a
-  // component ref â€” it must survive unmount/remount (e.g. navigating to
-  // Home and back via the "Drive Active â€” tap to resume" banner) or
+  // component ref Ã¢â‚¬â€ it must survive unmount/remount (e.g. navigating to
+  // Home and back via the "Drive Active Ã¢â‚¬â€ tap to resume" banner) or
   // pause/resume/stop would silently lose their target driveId.
   const driveId = session.driveId
 
@@ -1138,86 +1050,62 @@ function ActiveDriveContent({
     try {
       clearRuntimeLoops()
 
-      const fallbackSnapshot = frozenSnapshotRef.current
-        ? await frozenSnapshotRef.current
-        : await createFrozenSnapshot()
-
-      let finalizedDrive: DriveEntry | null = null
-
       const saveUserId = auth.currentUser?.uid ?? null
-      if (Capacitor.isNativePlatform() && driveId) {
-        try {
-          const freshSession = useActiveDriveStore.getState().session
-          const nativeResult = await runNativeDriveCommand(() => Drive.stopDrive({
-            driveId,
-            userId: requireNativeDriveUserId(),
-          }))
+      const isNative = Capacitor.isNativePlatform()
+      let driveToSave: DriveEntry | null = null
 
-          let nativeRouteCoords: RouteCoord[] = []
+      if (isNative) {
+        if (!saveUserId || !driveId) throw new Error("An authenticated native drive is required.")
+        const context = getNativeHistoryContext(saveUserId)
+        const freshSession = useActiveDriveStore.getState().session
+        const nativeResult = await runNativeDriveCommand(() => Drive.stopDrive({
+          driveId, userId: saveUserId,
+        }))
+        let nativeRouteCoords: RouteCoord[] = []
+        let routeComplete = nativeResult.pointCount === 0
+        if (!routeComplete) {
           try {
             const nativeRoute = await Drive.getDriveRoute({
-              driveId: nativeResult.driveId,
-              userId: requireNativeDriveUserId(),
-              maxPoints: 1_000,
+              driveId: nativeResult.driveId, userId: saveUserId, maxPoints: 1_000,
             })
-            nativeRouteCoords = nativeRoute.routeCoords.map((point) => ({
-              lat: point.lat,
-              lng: point.lng,
-              timestampMs: point.timestampMs,
-              breakBefore: point.breakBefore,
-            }))
+            nativeRouteCoords = nativeRoute.routeCoords.map(point => ({ ...point }))
+            routeComplete = true
           } catch (error) {
-            // Finalized totals remain valid even if this preview cannot load.
-            // Preserve the native row for later reconciliation/import.
-            console.warn("[Drive] Native route preview could not be read.", error)
-          }
-          if (!mountedRef.current || (auth.currentUser?.uid ?? null) !== saveUserId) {
-            return
-          }
-
-          finalizedDrive = mapFinalizedDriveToEntry(nativeResult, {
-            weather: freshSession.weather,
-            startCoord: nativeRouteCoords[0] ?? null,
-            routeCoords: nativeRouteCoords,
-            liveMiles: freshSession.liveMiles,
-          })
-        } catch (error) {
-          console.warn("[Drive] Native stopDrive was not confirmed:", error)
-          if (Capacitor.isNativePlatform()) {
-            throw error
+            console.warn("[Drive] Native route preview will be retried during history import.", error)
           }
         }
+        // Persist independently of the component lifetime. Account/deletion
+        // guards live in the store; the importer retries an interrupted save.
+        driveToSave = await saveNativeDriveToHistory(mapFinalizedDriveToEntry(nativeResult, {
+          weather: freshSession.weather,
+          startCoord: nativeRouteCoords[0] ?? null,
+          routeCoords: nativeRouteCoords,
+          liveMiles: freshSession.liveMiles,
+        }), context, routeComplete)
+        if (!driveToSave) return // An intentional history deletion wins.
+      } else {
+        driveToSave = frozenSnapshotRef.current
+          ? await frozenSnapshotRef.current : await createFrozenSnapshot()
+        if (!driveToSave) {
+          if (mountedRef.current) setLocationError(
+            "This drive could not be saved because it has no recorded active time."
+          )
+          return
+        }
+        if (!mountedRef.current || (auth.currentUser?.uid ?? null) !== saveUserId) return
+        saveDrive(driveToSave)
       }
 
-      if (Capacitor.isNativePlatform() && !finalizedDrive) {
-        setLocationError(
-          "Native drive finalization has not been confirmed. Keep this drive open and try again."
-        )
-        return
-      }
-
-      const driveToSave = finalizedDrive ?? fallbackSnapshot
-
-      if (!driveToSave) {
-        setLocationError(
-          "This drive could not be saved because it has no recorded active time."
-        )
-        return
-      }
-
-      if (!mountedRef.current || (auth.currentUser?.uid ?? null) !== saveUserId) {
-        return
-      }
-      saveDrive(driveToSave)
+      if (!mountedRef.current || (auth.currentUser?.uid ?? null) !== saveUserId) return
+      const currentDriveId = useActiveDriveStore.getState().session.driveId
+      if (currentDriveId && currentDriveId !== driveToSave.id) return
       setCurrentDrive(driveToSave)
-
-
       hardReset()
       setShowStopConfirm(false)
       setScreen("todaysDrive")
     } catch (error) {
       console.error("[ActiveDrive] Save failed:", error)
-      setLocationError(
+      if (mountedRef.current) setLocationError(
         "Drive save was not confirmed. The native drive may still be recording or finalized. Keep this drive open and try again."
       )
     } finally {
@@ -1347,7 +1235,7 @@ function ActiveDriveContent({
           {session.exceededMaxDuration && (
             <div className="mt-2 rounded-lg border border-red-300/40 bg-red-100/10 px-3 py-2 text-center">
               <p className="text-[10px] font-semibold text-red-200">
-                Drive exceeded maximum duration — please stop and save.
+                Drive exceeded maximum duration â€” please stop and save.
               </p>
             </div>
           )}
@@ -1402,7 +1290,7 @@ function ActiveDriveContent({
               <span className="text-[11px] font-semibold tracking-wide text-[#f9c80e]">
                 View full dashboard
               </span>
-              <span className="text-[11px] text-[#f9c80e]">→</span>
+              <span className="text-[11px] text-[#f9c80e]">â†’</span>
             </button>
           )}
         </section>
@@ -1439,7 +1327,7 @@ function ActiveDriveContent({
                   Distance
                 </p>
                 <p className="whitespace-nowrap text-xl font-black tabular-nums leading-tight">
-                  {displayedMiles === null ? "—" : safeNumber(displayedMiles).toFixed(1)}
+                  {displayedMiles === null ? "â€”" : safeNumber(displayedMiles).toFixed(1)}
                   <span className="ml-1 text-xs font-bold text-[#0A1E5E]/55">
                     mi
                   </span>
@@ -1651,7 +1539,7 @@ function ActiveDriveContent({
     return
   }
 
-  // Permissions granted â€” do NOT auto-start. The user must tap
+  // Permissions granted Ã¢â‚¬â€ do NOT auto-start. The user must tap
   // Start Timer again now that permissions are in place.
 }}
 

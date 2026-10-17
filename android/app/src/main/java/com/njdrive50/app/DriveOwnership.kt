@@ -17,6 +17,26 @@ internal object DriveOwnership {
         message: String
     ) : Exception(message)
 
+    /**
+     * Classifies retained unfinished evidence for a device-level Stop prompt.
+     * This never proves ownership, assigns an account, or permits data reads.
+     * A temporary storage failure must not be mistaken for a legacy record.
+     */
+    fun requiresOwnershipReview(
+        driveId: String,
+        startedAtMs: Long,
+        read: DriveRuntimeRead
+    ): Boolean = when (read) {
+        DriveRuntimeRead.Missing, is DriveRuntimeRead.Corrupt -> true
+        is DriveRuntimeRead.Valid ->
+            read.state.driveId != driveId ||
+                read.state.startedAtMs != startedAtMs ||
+                read.state.ownerUserId.isNullOrBlank()
+        is DriveRuntimeRead.Unavailable -> throw AccessException(
+            "RUNTIME_UNAVAILABLE", "Saved drive metadata could not be read. Try again."
+        )
+    }
+
     fun requireOwnedRuntime(
         driveId: String,
         userId: String?,

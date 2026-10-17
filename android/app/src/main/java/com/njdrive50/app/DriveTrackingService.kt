@@ -720,16 +720,66 @@ class DriveTrackingService : Service() {
             }
         }
 
-        val finalRejection = rejection ?: try {
+        var finalRejection = rejection ?: try {
             accountStore.requireCurrent(queued.userId, queued.accountRevision ?: "")
             null
         } catch (error: DriveOwnership.AccessException) {
             failed(error.code, error.message ?: "Native account context changed.")
         }
+        // A fresh Start already promoted this service to foreground. If an
+        // ownerless unfinished row blocks it, retain a Stop action instead of
+        // removing the only available way to resolve that row. No drive is
+        // selected, resumed, finalized, or assigned to the requesting account.
+        if (
+            finalRejection is DriveCommandBridge.Outcome.Failed &&
+            finalRejection.code == "ANOTHER_DRIVE_ACTIVE" &&
+            queued.command is Command.Start && activeDriveId == null
+        ) {
+            try {
+                if (retainOwnershipReviewNotification(queued)) {
+                    finalRejection = failed(
+                        "OWNERSHIP_REVIEW_REQUIRED",
+                        "Unfinished drive ownership needs review. Use Stop All Unfinished in the notification. Saved records will be retained."
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: DriveOwnership.AccessException) {
+                finalRejection = failed(error.code, error.message ?: "Drive ownership could not be checked.")
+            } catch (error: Exception) {
+                Log.e(TAG, "Unfinished ownership review failed.", error)
+                finalRejection = failed("READ_FAILED", "Unfinished drives could not be checked. Try again.")
+            }
+        }
         if (finalRejection != null && activeDriveId == null && !multipleSessionsHeld) {
             finishService()
         }
         return finalRejection
+    }
+
+    private suspend fun retainOwnershipReviewNotification(queued: QueuedCommand): Boolean {
+        val sessions = readUnfinishedSessions()
+        if (sessions.isEmpty()) return false
+        val requiresReview = withContext(Dispatchers.IO) {
+            // Read every record before choosing an action. An unavailable
+            // preferences store remains a read failure, not proof of no owner.
+            sessions.map { session ->
+                DriveOwnership.requiresOwnershipReview(
+                    session.driveId, session.startedAtMs,
+                    runtimeStore.readSafely(session.driveId)
+                )
+            }.any { it }
+        }
+        if (!requiresReview) return false
+        accountStore.requireCurrent(queued.userId, queued.accountRevision ?: "")
+        // This flag represents an unbound group, including one unknown row.
+        // The existing device notification action explicitly stops all held
+        // unfinished sessions; it never transfers their account ownership.
+        multipleSessionsHeld = true
+        holdForRecovery(
+            "Unfinished drive ownership needs review. Use Stop All Unfinished. Saved records will be kept."
+        )
+        return true
     }
 
     private fun completed(

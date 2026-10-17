@@ -78,6 +78,7 @@ export type DriveRejectionCode =
   | 'SERVICE_UNAVAILABLE'
   | 'NOTIFICATION_CHECK_FAILED'
   | 'SETTINGS_UNAVAILABLE'
+  | 'OWNERSHIP_REVIEW_REQUIRED'
   | 'OWNER_UNKNOWN'
   | 'OWNER_MISMATCH'
   | 'RUNTIME_INVALID'
@@ -141,6 +142,8 @@ export function getDriveCommandErrorMessage(
       return 'Your account could not be confirmed on this device. Reopen NJDrive50 and try again.'
     case 'OWNER_MISMATCH':
       return 'This drive belongs to another account. Sign in with the account that started it.'
+    case 'OWNERSHIP_REVIEW_REQUIRED':
+      return 'An unfinished drive has missing or invalid ownership information. This new drive has not started. Use Stop All Unfinished in the NJDrive50 notification. Saved records will stay on this device.'
     case 'OWNER_UNKNOWN':
       return 'The account that owns this saved drive could not be confirmed. It has been kept for review.'
     case 'ANOTHER_DRIVE_ACTIVE':

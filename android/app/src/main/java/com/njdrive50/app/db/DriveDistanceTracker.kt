@@ -20,10 +20,36 @@ class DriveDistanceTracker {
         WRONG_DRIVE
     }
 
+    data class ReplayResult(
+        val tracker: DriveDistanceTracker,
+        val pointCount: Int,
+        val lastPointAtMs: Long?,
+        val complete: Boolean
+    )
+
     companion object {
         private const val MAX_ACCEPTABLE_ACCURACY_METERS = 30f
         private const val MAX_ALLOWED_GAP_MS = 60_000L
         private const val EARTH_RADIUS_METERS = 6_371_000.0
+        /** Replay never discards raw rows or changes the incremental rules. */
+        fun replayForDrive(driveId: String, points: List<DrivePointEntity>): ReplayResult {
+            require(driveId.isNotBlank())
+            val tracker = DriveDistanceTracker()
+            var rejected = 0
+            for (point in points) {
+                if (point.driveId != driveId || !point.latitude.isFinite() ||
+                    !point.longitude.isFinite() || point.latitude !in -90.0..90.0 ||
+                    point.longitude !in -180.0..180.0) {
+                    rejected++
+                    continue
+                }
+                if (tracker.addPoint(point) != AddResult.APPLIED) rejected++
+            }
+            return ReplayResult(tracker, points.size, points.maxOfOrNull { it.timestampMs },
+                rejected == 0 && !tracker.needsRebuild &&
+                    tracker.distanceMeters.isFinite() && tracker.distanceMeters >= 0.0)
+        }
+
     }
 
     private var boundDriveId: String? = null

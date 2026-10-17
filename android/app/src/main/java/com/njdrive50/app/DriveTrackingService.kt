@@ -92,13 +92,14 @@ class DriveTrackingService : Service() {
         private const val WAKE_LOCK_TAG = "NJDrive50::DriveTrackingWakeLock"
         private const val TAG = "DriveTrackingService"
         private const val NOTIFICATION_REFRESH_INTERVAL_MS = 5_000L
+        private const val PROGRESS_REBUILD_RETRY_INTERVAL_MS = 30_000L
 
         private const val ERROR_POINT_RETRY =
             "A GPS point could not be saved. Retrying."
         private const val ERROR_STATE_SAVE =
             "Drive state could not be saved. Open NJDrive50."
         private const val ERROR_LIVE_REFRESH =
-            "Recording continues. Live mileage needs a refresh."
+            "Live mileage needs a refresh."
     }
 
     private sealed class Command {
@@ -136,12 +137,6 @@ class DriveTrackingService : Service() {
     private data class RecoverySnapshot(
         val state: DriveRuntimeState?,
         val decision: RecoveryDecision
-    )
-
-    private data class RebuiltProgress(
-        val tracker: DriveDistanceTracker,
-        val pointCount: Int,
-        val lastPointAtMs: Long?
     )
 
     private class ServiceCommandException(
@@ -190,6 +185,8 @@ class DriveTrackingService : Service() {
     private var storedPointCount = 0
     private var lastStoredPointAtMs: Long? = null
     private var progressNeedsReload = false
+    private var lastProgressRebuildAttemptElapsedMs: Long? = null
+    private var startAttempt: DriveStartAttempt? = null
 
     private var latestStartId = 0
     private var processingStartId = 0
@@ -862,6 +859,64 @@ class DriveTrackingService : Service() {
     }
 
     private suspend fun startDriveInternal(
+        driveId: String, userId: String?
+    ): DriveCommandBridge.Outcome {
+        startAttempt = null
+        var succeeded = false
+        var interrupted = false
+        try {
+            val outcome = startDriveAttempt(driveId, userId)
+            succeeded = outcome is DriveCommandBridge.Outcome.Completed
+            return outcome
+        } catch (cancelled: CancellationException) {
+            // Cancellation has an uncertain outcome; preserve evidence for recovery.
+            interrupted = true
+            throw cancelled
+        } finally {
+            val attempt = startAttempt
+            startAttempt = null
+            if (!succeeded && !interrupted && attempt != null) cleanupFailedStart(attempt)
+        }
+    }
+
+    private suspend fun cleanupFailedStart(attempt: DriveStartAttempt) {
+        if (activeDriveId != null && activeDriveId != attempt.driveId) return
+        try {
+            val removed = withContext(Dispatchers.IO) {
+                val database = DriveDatabase.getInstance(applicationContext)
+                val discarded = database.withTransaction {
+                    val session = dao.getSession(attempt.driveId)
+                    if (attempt.mayDiscard(session, dao.getPointCountForDrive(attempt.driveId),
+                            dao.getFinalizedDrive(attempt.driveId) != null,
+                            runtimeStore.readSafely(attempt.driveId))) {
+                        // The existence/evidence checks and Room delete are atomic.
+                        dao.deleteSession(attempt.driveId)
+                        true
+                    } else false
+                }
+                if (discarded) {
+                    try { runtimeStore.delete(attempt.driveId) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (error: Exception) {
+                        // Room is gone. Existing orphan reconciliation retries metadata cleanup.
+                        Log.w(TAG, "Failed-start metadata cleanup needs a retry.", error)
+                    }
+                }
+                discarded
+            }
+            if (removed) {
+                unfinishedSessionCount = null
+                finishService()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // Cleanup failure must never conceal the command's original outcome.
+            Log.w(TAG, "Failed-start session was retained for recovery.", error)
+        }
+    }
+
+    private suspend fun startDriveAttempt(
         driveId: String,
         userId: String?
     ): DriveCommandBridge.Outcome {
@@ -962,34 +1017,33 @@ class DriveTrackingService : Service() {
         unfinishedSessionCount = null
 
         val loaded = withContext(Dispatchers.IO) {
-            val existing = dao.getSession(driveId)
-
-            if (existing != null) {
-                existing to false
-            } else {
-                val now = System.currentTimeMillis()
-                dao.insertSession(
-                    DriveSessionEntity(
-                        driveId = driveId,
-                        startedAtMs = now,
-                        endedAtMs = null,
-                        status = "ACTIVE",
-                        startLatitude = null,
-                        startLongitude = null,
+            DriveDatabase.getInstance(applicationContext).withTransaction {
+                val existing = dao.getSession(driveId)
+                if (existing != null) {
+                    existing to false
+                } else {
+                    if (dao.getFinalizedDrive(driveId) != null) {
+                        throw ServiceCommandException("DRIVE_ALREADY_ENDED", "This drive has already ended.")
+                    }
+                    val now = System.currentTimeMillis()
+                    val created = DriveSessionEntity(
+                        driveId = driveId, startedAtMs = now, endedAtMs = null,
+                        status = "ACTIVE", startLatitude = null, startLongitude = null,
                         locationPermissionGranted = permissionGranted,
-                        createdAtMs = now,
-                        updatedAtMs = now
+                        createdAtMs = now, updatedAtMs = now
                     )
-                )
-
-                checkNotNull(dao.getSession(driveId)) {
-                    "Drive session could not be created."
-                } to true
+                    dao.insertSession(created)
+                    val saved = checkNotNull(dao.getSession(driveId)) {
+                        "Drive session could not be created."
+                    }
+                    saved to (saved == created)
+                }
             }
         }
 
         val session = loaded.first
         val createdHere = loaded.second
+        if (createdHere) startAttempt = DriveStartAttempt(driveId, session.startedAtMs, userId, true)
 
         if (session.status != "ACTIVE") {
             finishService()
@@ -1126,6 +1180,7 @@ class DriveTrackingService : Service() {
         storedPointCount = 0
         lastStoredPointAtMs = null
         progressNeedsReload = true
+        lastProgressRebuildAttemptElapsedMs = null
 
         activeClockAtAnchorMs = 0L
         activeClockAnchorElapsedMs = SystemClock.elapsedRealtime()
@@ -1135,39 +1190,35 @@ class DriveTrackingService : Service() {
         publishLiveStats()
     }
 
-    private suspend fun rebuildProgress() {
-        val driveId = activeDriveId ?: return
-
-        val rebuilt = withContext(Dispatchers.IO) {
-            val points = dao.getPointsForDrive(driveId)
-            val tracker = DriveDistanceTracker()
-
-            for (point in points) {
-                check(
-                    tracker.addPoint(point) ==
-                        DriveDistanceTracker.AddResult.APPLIED
-                ) {
-                    "Stored drive points were not in the expected DAO order."
-                }
+    private suspend fun rebuildProgress(force: Boolean = true): Boolean {
+        val driveId = activeDriveId ?: return false
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        val lastAttempt = lastProgressRebuildAttemptElapsedMs
+        if (!force && lastAttempt != null &&
+            nowElapsedMs - lastAttempt < PROGRESS_REBUILD_RETRY_INTERVAL_MS) return false
+        lastProgressRebuildAttemptElapsedMs = nowElapsedMs
+        try {
+            val rebuilt = withContext(Dispatchers.IO) {
+                DriveDistanceTracker.replayForDrive(driveId, dao.getPointsForDrive(driveId))
             }
-
-            RebuiltProgress(
-                tracker = tracker,
-                pointCount = points.size,
-                lastPointAtMs = points.lastOrNull()?.timestampMs
-            )
+            distanceTracker = rebuilt.tracker
+            storedPointCount = rebuilt.pointCount
+            lastStoredPointAtMs = rebuilt.lastPointAtMs
+            progressNeedsReload = !rebuilt.complete
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            progressNeedsReload = true
+            Log.w(TAG, "Live distance rebuild will be retried without stopping recording.", error)
         }
-
-        distanceTracker = rebuilt.tracker
-        storedPointCount = rebuilt.pointCount
-        lastStoredPointAtMs = rebuilt.lastPointAtMs
-        progressNeedsReload = false
-
-        if (lastErrorCode == LiveErrorCodes.LIVE_REFRESH_FAILED) {
-            clearLiveError()
-        }
-
+        // Wait after a failed attempt completes, including after a slow DB read.
+        lastProgressRebuildAttemptElapsedMs = if (progressNeedsReload) {
+            SystemClock.elapsedRealtime()
+        } else null
+        // Mileage availability is separate from permission/persistence/recovery errors.
+        if (lastErrorCode == LiveErrorCodes.LIVE_REFRESH_FAILED) clearLiveError()
         publishLiveStats()
+        return !progressNeedsReload
     }
 
     private suspend fun recordPointInternal(point: DrivePointEntity) {
@@ -1241,22 +1292,12 @@ class DriveTrackingService : Service() {
             }
         }
 
+        if (!distanceTracker.distanceMeters.isFinite() || distanceTracker.distanceMeters < 0.0) {
+            progressNeedsReload = true
+        }
         if (progressNeedsReload || distanceTracker.needsRebuild) {
-            try {
-                rebuildProgress()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                // A failed display rebuild must not stop recording.
-                // The next persisted point retries the rebuild.
-                progressNeedsReload = true
-                Log.e(TAG, "Live distance rebuild failed.", error)
-                setLiveError(
-                    LiveErrorCodes.LIVE_REFRESH_FAILED,
-                    ERROR_LIVE_REFRESH
-                )
-                updateNotification()
-            }
+            progressNeedsReload = true
+            rebuildProgress(force = false)
         }
 
         publishLiveStats()
@@ -1441,6 +1482,8 @@ class DriveTrackingService : Service() {
 
         startHeartbeatLoop()
         startLiveTickLoop()
+        // Mark before enabling the clock, even if the first GPS point is still pending.
+        startAttempt?.takeIf { it.driveId == driveId }?.markRecordingStarted()
         // Successful persistence commits the accepted subscription instant.
         startActiveClock(resumedAtElapsedMs)
         updateNotification()
@@ -1900,6 +1943,7 @@ class DriveTrackingService : Service() {
             return
         }
 
+        if (progressNeedsReload) rebuildProgress(force = false)
         updateNotification(force = false)
     }
 
@@ -1991,6 +2035,7 @@ class DriveTrackingService : Service() {
         val nowElapsedMs = SystemClock.elapsedRealtime()
         val hasBoundDrive = activeDriveId != null
         val gpsWarning = currentGpsWarning(nowElapsedMs)
+        val progressWarning = if (progressNeedsReload) ERROR_LIVE_REFRESH else null
 
         DriveLiveState.publish(
             DriveLiveStats(
@@ -2009,18 +2054,21 @@ class DriveTrackingService : Service() {
                     hasBoundDrive && activeClockRunning,
                 activeDurationMeasuredAtElapsedMs =
                     if (hasBoundDrive) nowElapsedMs else null,
-                distanceMeters = if (hasBoundDrive) {
-                    distanceTracker.distanceMeters
-                } else {
-                    0.0
-                },
+                distanceMeters = distanceTracker.distanceMeters.takeIf {
+                    hasBoundDrive && it.isFinite() && it >= 0.0
+                } ?: 0.0,
+                distanceAvailable = !hasBoundDrive || (!progressNeedsReload &&
+                    !distanceTracker.needsRebuild && distanceTracker.distanceMeters.isFinite() &&
+                    distanceTracker.distanceMeters >= 0.0),
                 pointCount = if (hasBoundDrive) storedPointCount else 0,
                 lastPointAtMs =
                     if (hasBoundDrive) lastStoredPointAtMs else null,
                 lastFixArrivalElapsedMs =
                     if (hasBoundDrive) lastFixArrivalElapsedMs else null,
-                errorCode = lastErrorCode ?: gpsWarning?.let { LiveErrorCodes.NO_LOCATION_UPDATES },
-                lastError = lastError ?: gpsWarning
+                errorCode = lastErrorCode ?: if (progressWarning != null) {
+                    LiveErrorCodes.LIVE_REFRESH_FAILED
+                } else gpsWarning?.let { LiveErrorCodes.NO_LOCATION_UPDATES },
+                lastError = lastError ?: progressWarning ?: gpsWarning
             ),
             nowElapsedMs = nowElapsedMs
         )
@@ -2052,6 +2100,7 @@ class DriveTrackingService : Service() {
         storedPointCount = 0
         lastStoredPointAtMs = null
         progressNeedsReload = false
+        lastProgressRebuildAttemptElapsedMs = null
         activeClockAtAnchorMs = 0L
         activeClockRunning = false
         lastNotificationAtElapsedMs = null
@@ -2361,9 +2410,11 @@ class DriveTrackingService : Service() {
         )
 
         val gpsWarning = currentGpsWarning(SystemClock.elapsedRealtime())
+        val progressWarning = if (progressNeedsReload) ERROR_LIVE_REFRESH else null
         val text = when {
             isStopping -> "Saving drive."
             lastError != null -> checkNotNull(lastError)
+            progressWarning != null -> progressWarning
             gpsWarning != null -> gpsWarning
             multipleSessionsHeld -> "Multiple unfinished drives need attention."
             recoveryBlocked -> "Drive recovery needs attention."

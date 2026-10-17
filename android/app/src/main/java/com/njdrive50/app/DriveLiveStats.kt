@@ -78,7 +78,9 @@ internal data class DriveLiveStats(
     val lastFixArrivalElapsedMs: Long? = null,
 
     val errorCode: String? = null,
-    val lastError: String? = null
+    val lastError: String? = null,
+    // Native-only: unknown/rebuilding mileage must not appear as a measured zero.
+    val distanceAvailable: Boolean = true
 )
 
 /**
@@ -156,7 +158,7 @@ internal fun DriveLiveStats.toJsFields(
         nowElapsedMs,
         maxExtrapolationMs
     ),
-    "distanceMeters" to distanceMeters,
+    "distanceMeters" to distanceMeters.takeIf { distanceAvailable && it.isFinite() && it >= 0.0 },
     "pointCount" to pointCount,
     "lastPointAtMs" to lastPointAtMs,
     "lastFixAgeMs" to lastFixArrivalElapsedMs?.let {

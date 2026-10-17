@@ -297,3 +297,42 @@ class DriveRuntimeStore(
         }
     }
 }
+
+/**
+ * Proof held only by the command that created a session. Never reconstruct
+ * this proof from an old paused session or from an absence of GPS points.
+ */
+internal class DriveStartAttempt(
+    val driveId: String,
+    val startedAtMs: Long,
+    val ownerUserId: String?,
+    private val createdHere: Boolean
+) {
+    private var recordingStarted = false
+
+    fun markRecordingStarted() { recordingStarted = true }
+
+    fun mayDiscard(
+        session: com.njdrive50.app.db.DriveSessionEntity?,
+        pointCount: Long,
+        finalizedExists: Boolean,
+        read: DriveRuntimeRead
+    ): Boolean {
+        if (!createdHere || recordingStarted || ownerUserId.isNullOrBlank() ||
+            pointCount != 0L || finalizedExists || session == null ||
+            session.driveId != driveId || session.startedAtMs != startedAtMs ||
+            session.status != "ACTIVE" || session.endedAtMs != null) return false
+        return when (read) {
+            // A failed initial metadata save is safe only with this fresh proof.
+            DriveRuntimeRead.Missing -> true
+            is DriveRuntimeRead.Valid -> {
+                val state = read.state
+                state.driveId == driveId && state.startedAtMs == startedAtMs &&
+                    state.ownerUserId == ownerUserId &&
+                    state.lastHeartbeatAtMs >= startedAtMs &&
+                    state.pausedAtMs == startedAtMs && state.completedPauses.isEmpty()
+            }
+            is DriveRuntimeRead.Corrupt, is DriveRuntimeRead.Unavailable -> false
+        }
+    }
+}

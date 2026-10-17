@@ -60,6 +60,24 @@ export interface DeleteAllLocalDataResult {
 // code in a failed reply, so callers must handle codes outside this list.
 export type DriveRejectionCode =
   | 'AUTH_REQUIRED'
+  | 'ACCOUNT_CONTEXT_CHANGED'
+  | 'ACCOUNT_CONTEXT_UNAVAILABLE'
+  | 'ANOTHER_DRIVE_ACTIVE'
+  | 'RECOVERY_REQUIRED'
+  | 'DRIVE_PAUSED'
+  | 'DRIVE_STOPPING'
+  | 'DRIVE_ALREADY_ENDED'
+  | 'DRIVE_ID_MISMATCH'
+  | 'NO_ACTIVE_DRIVE'
+  | 'DURATION_LIMIT_REACHED'
+  | 'LOCATION_NOT_RUNNING'
+  | 'LOCATION_START_FAILED'
+  | 'LOCATION_START_TIMEOUT'
+  | 'RUNTIME_SAVE_FAILED'
+  | 'FOREGROUND_START_FAILED'
+  | 'SERVICE_UNAVAILABLE'
+  | 'NOTIFICATION_CHECK_FAILED'
+  | 'SETTINGS_UNAVAILABLE'
   | 'OWNER_UNKNOWN'
   | 'OWNER_MISMATCH'
   | 'RUNTIME_INVALID'
@@ -103,6 +121,78 @@ export function getDriveErrorCode(error: unknown): string | null {
 export function isDriveOutcomeUncertain(error: unknown): boolean {
   const code = getDriveErrorCode(error)
   return code === 'COMMAND_TIMEOUT' || code === 'COMMAND_OUTCOME_UNKNOWN'
+}
+
+export type DriveCommandAction = 'start' | 'pause' | 'resume' | 'stop'
+
+// These messages describe the rejected request, without treating a missing
+// reply as proof that recording stopped or that a finalized row was lost.
+export function getDriveCommandErrorMessage(
+  error: unknown,
+  action: DriveCommandAction,
+): string {
+  const code = getDriveErrorCode(error)
+  switch (code) {
+    case 'AUTH_REQUIRED':
+      return 'Sign in before starting or changing a drive.'
+    case 'ACCOUNT_CONTEXT_CHANGED':
+      return 'Your account changed while this request was pending. Check the current drive before trying again.'
+    case 'ACCOUNT_CONTEXT_UNAVAILABLE':
+      return 'Your account could not be confirmed on this device. Reopen NJDrive50 and try again.'
+    case 'OWNER_MISMATCH':
+      return 'This drive belongs to another account. Sign in with the account that started it.'
+    case 'OWNER_UNKNOWN':
+      return 'The account that owns this saved drive could not be confirmed. It has been kept for review.'
+    case 'ANOTHER_DRIVE_ACTIVE':
+      return 'An unfinished drive already exists. Resume or stop that drive before starting another.'
+    case 'PERMISSION_DENIED':
+      return 'Location access is required. Allow precise or approximate location for NJDrive50 in Android settings.'
+    case 'PERMISSION_REQUEST_FAILED':
+      return 'Android could not show the permission request. Try again, or check NJDrive50 permissions in Android settings.'
+    case 'NOTIFICATION_CHECK_FAILED':
+      return 'Notification visibility could not be checked. Try Start again.'
+    case 'SETTINGS_UNAVAILABLE':
+      return 'Settings could not be opened. Open Android Settings, then Apps, NJDrive50, Notifications.'
+    case 'DRIVE_PAUSED':
+      return 'This drive is paused. Use Resume to continue it.'
+    case 'DRIVE_STOPPING':
+      return 'This drive is being saved. Wait for history to refresh before starting another.'
+    case 'RECOVERY_REQUIRED':
+      return 'Saved drive state needs attention. Review the unfinished drive and use Stop to finish it.'
+    case 'RUNTIME_INVALID':
+      return 'Saved timing or ownership information could not be validated. This drive has been kept for review.'
+    case 'RUNTIME_UNAVAILABLE':
+      return 'Saved drive state could not be read. Keep this drive and try again.'
+    case 'RUNTIME_SAVE_FAILED':
+      return 'Drive state could not be saved. Check the current recording status before trying again.'
+    case 'LOCATION_START_FAILED':
+    case 'LOCATION_START_TIMEOUT':
+    case 'LOCATION_NOT_RUNNING':
+      return 'Location recording could not be confirmed. Check Android location services and the current drive before trying again.'
+    case 'FOREGROUND_START_FAILED':
+    case 'SERVICE_START_FAILED':
+    case 'SERVICE_UNAVAILABLE':
+    case 'PLUGIN_UNAVAILABLE':
+      return 'Android could not accept the recording request. Keep NJDrive50 open, check the current drive, and try again.'
+    case 'DRIVE_ID_MISMATCH':
+    case 'NO_ACTIVE_DRIVE':
+    case 'DRIVE_NOT_FOUND':
+      return 'The requested drive is not the current recording. Check the current drive and history before trying again.'
+    case 'DRIVE_ALREADY_ENDED':
+    case 'DURATION_LIMIT_REACHED':
+      return 'This drive has ended. Check history for its saved record.'
+    case 'FINALIZED_RECORD_UNAVAILABLE':
+      return 'Stop completed, but its saved record could not be loaded. History import will retry. Do not create a replacement drive.'
+    case 'COMMAND_TIMEOUT':
+    case 'COMMAND_OUTCOME_UNKNOWN':
+      return action === 'stop'
+        ? 'Stop has not been confirmed. The drive may still be recording or already saved. Check the current drive and history before retrying.'
+        : 'The recording request has not been confirmed. Native state is being refreshed; check it before trying again.'
+    default:
+      return action === 'stop'
+        ? 'Drive save was not confirmed. Keep this drive open and check history before trying again.'
+        : `${action === 'start' ? 'Start' : action === 'resume' ? 'Resume' : 'Pause'} was not confirmed. Check the current drive before trying again.`
+  }
 }
 
 export type NativeDriveRunState =
@@ -242,6 +332,10 @@ export interface NativeDrivePlugin {
   // Requests Android notification runtime permission when needed.
   // Does not start recording or change disabled notification settings.
   requestNotificationPermissions(): Promise<NativeNotificationPermissionStatus>
+
+  // Opens Android settings only; does not grant permission or start recording.
+  // Recheck notification visibility on the next explicit Start.
+  openNotificationSettings(): Promise<{ opened: boolean }>
 
   // Resolves after Android accepts the location subscription.
   // This does not guarantee that a GPS fix has arrived.

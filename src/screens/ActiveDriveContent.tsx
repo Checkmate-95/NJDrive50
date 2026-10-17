@@ -12,7 +12,7 @@ import { Geolocation } from "@capacitor/geolocation"
 
 import BackgroundLocationDisclosure from "../components/BackgroundLocationDisclosure"
 import { fetchWeather } from "../services/weather"
-import Drive, { getDriveErrorCode, mapFinalizedDriveToEntry } from "../native/drive"
+import Drive, { getDriveErrorCode, getDriveCommandErrorMessage, mapFinalizedDriveToEntry } from "../native/drive"
 import { runNativeDriveCommand } from "../native/nativeDriveSync"
 import { auth } from "../firebase"
 import { createPortal } from "react-dom"
@@ -45,7 +45,7 @@ const ROUTE_TIMEOUT_MS = 8_000
 function requireNativeDriveUserId(): string {
   const userId = auth.currentUser?.uid
   if (!userId) {
-    throw new Error("Sign in before starting or changing a native drive.")
+    throw Object.assign(new Error("Sign in before starting or changing a native drive."), { code: "AUTH_REQUIRED" })
   }
   return userId
 }
@@ -186,23 +186,20 @@ async function getAccurateMileage(
   }
 }
 
+const NOTIFICATIONS_DISABLED_MESSAGE =
+  "Enable NJDrive50 notifications and its Drive Recording channel in Android settings, then tap Start again."
+
 async function ensureNativeNotificationPermission(): Promise<boolean> {
   if (!Capacitor.isNativePlatform()) return false
 
-  try {
-    const status = await Drive.checkNotificationPermissions()
-
-    if (status.display === "granted") {
-      // App-level or channel settings may still block the notification.
-      return status.enabled
-    }
-
-    const requested = await Drive.requestNotificationPermissions()
-    return requested.display === "granted" && requested.enabled
-  } catch (error) {
-    console.warn("[Drive] Notification permission check failed:", error)
-    return false
+  const status = await Drive.checkNotificationPermissions()
+  if (status.display === "granted") {
+    // App-level or channel settings may still block the notification.
+    return status.enabled
   }
+
+  const requested = await Drive.requestNotificationPermissions()
+  return requested.display === "granted" && requested.enabled
 }
 
 
@@ -211,6 +208,8 @@ function ActiveDriveContent({
   setCurrentDrive,
 }: ActiveDriveContentProps) {
   const [locationError, setLocationError] = useState<string | null>(null)
+  const [notificationSettingsNeeded, setNotificationSettingsNeeded] = useState(false)
+  const [openingNotificationSettings, setOpeningNotificationSettings] = useState(false)
   const [liveWatchError, setLiveWatchError] = useState<string | null>(null)
   const [showStopConfirm, setShowStopConfirm] = useState(false)
   const [isPreparingStop, setIsPreparingStop] = useState(false)
@@ -218,6 +217,7 @@ function ActiveDriveContent({
   const [showDisclosure, setShowDisclosure] = useState(false)
   const [isStartingDrive, setIsStartingDrive] = useState(false)
 
+  const permissionRequestRef = useRef(false)
   const mountedRef = useRef(true)
   const liveWatchIdRef = useRef<string | null>(null)
   const frozenSnapshotRef = useRef<Promise<DriveEntry | null> | null>(null)
@@ -857,9 +857,12 @@ function ActiveDriveContent({
       }
 
       if (!coord) {
-        setLocationError(
-          "Location access is needed to verify sunlight and darkness hours."
-        )
+        // This optional screen lookup does not report native service health.
+        if (!Capacitor.isNativePlatform()) {
+          setLocationError(
+            "Location access is needed to verify sunlight and darkness hours."
+          )
+        }
         return
       }
 
@@ -868,7 +871,7 @@ function ActiveDriveContent({
     } catch (error) {
       console.warn("[Drive] Start was not confirmed.", error)
       if (mountedRef.current && driveActionTokenRef.current === actionToken) {
-        setLocationError("Start was not confirmed. Native drive state is being refreshed.")
+        setLocationError(getDriveCommandErrorMessage(error, "start"))
       }
     } finally {
       if (
@@ -881,30 +884,91 @@ function ActiveDriveContent({
   }, [getCurrentLocation, isStartingDrive, startDrive, tick])
 
   const startNewDrive = async () => {
-    if (isStartingDrive) return
+    if (isStartingDrive || permissionRequestRef.current) return
+    permissionRequestRef.current = true
+    const requestUserId = auth.currentUser?.uid ?? null
+    const actionToken = ++driveActionTokenRef.current
+    const isCurrent = () => mountedRef.current &&
+      driveActionTokenRef.current === actionToken &&
+      (auth.currentUser?.uid ?? null) === requestUserId
 
-    if (Capacitor.isNativePlatform()) {
-      const permission = await Geolocation.checkPermissions()
+    try {
+      setNotificationSettingsNeeded(false)
+      if (Capacitor.isNativePlatform()) {
+        requireNativeDriveUserId()
+        const permission = await Geolocation.checkPermissions()
+        if (!isCurrent()) return
 
-      const needsPermission =
-        permission.location !== "granted" &&
-        permission.coarseLocation !== "granted"
+        if (permission.location !== "granted" && permission.coarseLocation !== "granted") {
+          setShowDisclosure(true)
+          return
+        }
 
-      if (needsPermission) {
-        setShowDisclosure(true)
-        return
+        const notificationsAllowed = await ensureNativeNotificationPermission()
+        if (!isCurrent()) return
+        setNotificationSettingsNeeded(!notificationsAllowed)
+        if (!notificationsAllowed) {
+          setLocationError(NOTIFICATIONS_DISABLED_MESSAGE)
+          return
+        }
       }
 
-      const notificationsAllowed = await ensureNativeNotificationPermission()
-      if (!notificationsAllowed) {
-        setLocationError(
-          "Enable NJDrive50 notifications and its Drive Recording channel in Android settings to show active drive tracking."
-        )
-        return
-      }
+      if (!isCurrent() || useActiveDriveStore.getState().session.isActive) return
+      await beginDriveSession()
+    } catch (error) {
+      console.warn("[Drive] Start permission checks failed.", error)
+      if (isCurrent()) setLocationError(getDriveCommandErrorMessage(error, "start"))
+    } finally {
+      permissionRequestRef.current = false
     }
+  }
 
-    await beginDriveSession()
+  const openNotificationSettings = async () => {
+    if (openingNotificationSettings || !Capacitor.isNativePlatform()) return
+    const requestUserId = auth.currentUser?.uid ?? null
+    setOpeningNotificationSettings(true)
+    try {
+      const result = await Drive.openNotificationSettings()
+      if (!result.opened) throw Object.assign(new Error("Settings unavailable"), { code: "SETTINGS_UNAVAILABLE" })
+    } catch (error) {
+      console.warn("[Drive] Notification settings could not be opened.", error)
+      if (mountedRef.current && (auth.currentUser?.uid ?? null) === requestUserId) {
+        setLocationError(getDriveCommandErrorMessage({ code: "SETTINGS_UNAVAILABLE" }, "start"))
+      }
+    } finally {
+      if (mountedRef.current) setOpeningNotificationSettings(false)
+    }
+  }
+
+  const continueLocationDisclosure = async () => {
+    if (isStartingDrive || permissionRequestRef.current) return
+    permissionRequestRef.current = true
+    const requestUserId = auth.currentUser?.uid ?? null
+    const actionToken = ++driveActionTokenRef.current
+    const isCurrent = () => mountedRef.current &&
+      driveActionTokenRef.current === actionToken &&
+      (auth.currentUser?.uid ?? null) === requestUserId
+    setShowDisclosure(false)
+    setNotificationSettingsNeeded(false)
+    try {
+      requireNativeDriveUserId()
+      const requested = await Geolocation.requestPermissions()
+      if (!isCurrent()) return
+      if (requested.location !== "granted" && requested.coarseLocation !== "granted") {
+        setLocationError("Location access is needed to start and verify a drive.")
+        return
+      }
+      const notificationsAllowed = await ensureNativeNotificationPermission()
+      if (!isCurrent()) return
+      setNotificationSettingsNeeded(!notificationsAllowed)
+      setLocationError(notificationsAllowed ? null : NOTIFICATIONS_DISABLED_MESSAGE)
+      // Permission approval never starts a drive. The user taps Start again.
+    } catch (error) {
+      console.warn("[Drive] Permission request failed.", error)
+      if (isCurrent()) setLocationError(getDriveCommandErrorMessage(error, "start"))
+    } finally {
+      permissionRequestRef.current = false
+    }
   }
 
   const resumeCurrentDrive = async () => {
@@ -939,7 +1003,7 @@ function ActiveDriveContent({
     } catch (error) {
       console.warn("[Drive] Resume was not confirmed.", error)
       if (mountedRef.current && driveActionTokenRef.current === actionToken) {
-        setLocationError("Resume was not confirmed. Native drive state is being refreshed.")
+        setLocationError(getDriveCommandErrorMessage(error, "resume"))
       }
     } finally {
       if (mountedRef.current && driveActionTokenRef.current === actionToken) {
@@ -970,7 +1034,7 @@ function ActiveDriveContent({
     } catch (error) {
       console.warn("[Drive] Pause was not confirmed.", error)
       if (mountedRef.current && driveActionTokenRef.current === actionToken) {
-        setLocationError("Pause was not confirmed. Native drive state is being refreshed.")
+        setLocationError(getDriveCommandErrorMessage(error, "pause"))
       }
     } finally {
       if (mountedRef.current && driveActionTokenRef.current === actionToken) {
@@ -1016,7 +1080,7 @@ function ActiveDriveContent({
           } catch (error) {
             console.warn("[Drive] Pause before Stop was not confirmed.", error)
             if (mountedRef.current) {
-              setLocationError("Pause was not confirmed. Stop will request native finalization.")
+              setLocationError(getDriveCommandErrorMessage(error, "pause"))
             }
           }
         } else if (!Capacitor.isNativePlatform()) {
@@ -1052,11 +1116,12 @@ function ActiveDriveContent({
     driveActionTokenRef.current += 1
     setIsStartingDrive(false)
     setIsSaving(true)
+    const saveUserId = auth.currentUser?.uid ?? null
+    let nativeStopCompleted = false
 
     try {
       clearRuntimeLoops()
 
-      const saveUserId = auth.currentUser?.uid ?? null
       const isNative = Capacitor.isNativePlatform()
       let driveToSave: DriveEntry | null = null
 
@@ -1067,6 +1132,7 @@ function ActiveDriveContent({
         const nativeResult = await runNativeDriveCommand(() => Drive.stopDrive({
           driveId, userId: saveUserId,
         }))
+        nativeStopCompleted = true
         let nativeRouteCoords: RouteCoord[] = []
         let routeComplete = nativeResult.pointCount === 0
         if (!routeComplete) {
@@ -1111,9 +1177,11 @@ function ActiveDriveContent({
       setScreen("todaysDrive")
     } catch (error) {
       console.error("[ActiveDrive] Save failed:", error)
-      if (mountedRef.current) setLocationError(
-        "Drive save was not confirmed. The native drive may still be recording or finalized. Keep this drive open and try again."
-      )
+      if (mountedRef.current && (auth.currentUser?.uid ?? null) === saveUserId) {
+        setLocationError(nativeStopCompleted
+          ? "Your drive is finalized on this device, but history could not be updated. History import will retry; do not create a replacement drive."
+          : getDriveCommandErrorMessage(error, "stop"))
+      }
     } finally {
       if (mountedRef.current) {
         setIsSaving(false)
@@ -1422,11 +1490,21 @@ function ActiveDriveContent({
             {displayedError && (
               <div className="mt-3 rounded-xl border-2 border-red-300 bg-red-50 px-3 py-2.5 text-left">
                 <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-red-600">
-                  Location Issue
+                  Drive needs attention
                 </p>
                 <p className="mt-0.5 text-xs font-medium text-red-700">
                   {displayedError}
                 </p>
+                {notificationSettingsNeeded && Capacitor.isNativePlatform() && (
+                  <button
+                    type="button"
+                    onClick={() => void openNotificationSettings()}
+                    disabled={openingNotificationSettings}
+                    className="mt-2 min-h-[44px] text-xs font-semibold text-red-700 underline disabled:opacity-50"
+                  >
+                    {openingNotificationSettings ? "Opening settings..." : "Open notification settings"}
+                  </button>
+                )}
               </div>
             )}
 
@@ -1519,35 +1597,7 @@ function ActiveDriveContent({
               <div className="flex min-h-full items-start justify-center">
                 <BackgroundLocationDisclosure
 
-                  onContinue={async () => {
-  if (isStartingDrive) return
-
-  setShowDisclosure(false)
-
-  const requested = await Geolocation.requestPermissions()
-
-  const granted =
-    requested.location === "granted" ||
-    requested.coarseLocation === "granted"
-
-  if (!granted) {
-    setLocationError(
-      "Location access is needed to start and verify a drive."
-    )
-    return
-  }
-
-  const notificationsAllowed = await ensureNativeNotificationPermission()
-  if (!notificationsAllowed) {
-    setLocationError(
-      "Enable NJDrive50 notifications and its Drive Recording channel in Android settings to show active drive tracking."
-    )
-    return
-  }
-
-  // Permissions granted ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â do NOT auto-start. The user must tap
-  // Start Timer again now that permissions are in place.
-}}
+                  onContinue={continueLocationDisclosure}
 
                   onCancel={() => {
                     setShowDisclosure(false)

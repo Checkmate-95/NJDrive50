@@ -3,7 +3,10 @@ package com.njdrive50.app
 import android.Manifest
 import android.app.NotificationManager
 import android.os.Build
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -181,8 +184,67 @@ class DrivePlugin : Plugin() {
             Log.e(TAG, "Notification permission check failed.", error)
             call.reject(
                 "Notification permission could not be checked.",
-                "READ_FAILED"
+                "NOTIFICATION_CHECK_FAILED"
             )
+        }
+    }
+
+    /** Opens settings only. Permission is checked again on the next Start. */
+    @PluginMethod
+    fun openNotificationSettings(call: PluginCall) {
+        val host = activity
+        if (destroyed || host == null) {
+            call.reject("Open NJDrive50 before opening settings.", "SETTINGS_UNAVAILABLE")
+            return
+        }
+
+        host.runOnUiThread {
+            if (destroyed || host.isFinishing || host.isDestroyed) {
+                call.reject("Open NJDrive50 before opening settings.", "SETTINGS_UNAVAILABLE")
+                return@runOnUiThread
+            }
+
+            val destinations = mutableListOf<Intent>()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                // When app notifications are blocked, open the app-level
+                // controls first. Otherwise expose the existing drive channel.
+                try {
+                    val manager = context.getSystemService(NotificationManager::class.java)
+                    val channel = manager?.getNotificationChannel(DriveTrackingService.CHANNEL_ID)
+                    if (
+                        hasNotificationRuntimePermission() &&
+                        NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+                        channel != null
+                    ) {
+                        destinations.add(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            putExtra(Settings.EXTRA_CHANNEL_ID, DriveTrackingService.CHANNEL_ID)
+                        })
+                    }
+                } catch (error: Exception) {
+                    Log.w(TAG, "Channel settings could not be checked; using app settings.", error)
+                }
+                destinations.add(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                })
+            }
+            destinations.add(Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            ))
+
+            for (destination in destinations) {
+                try {
+                    host.startActivity(destination)
+                    call.resolve(JSObject().apply { put("opened", true) })
+                    return@runOnUiThread
+                } catch (error: ActivityNotFoundException) {
+                    Log.w(TAG, "Settings destination is unavailable.", error)
+                } catch (error: SecurityException) {
+                    Log.w(TAG, "Settings destination was denied.", error)
+                }
+            }
+            call.reject("Android settings could not be opened.", "SETTINGS_UNAVAILABLE")
         }
     }
 

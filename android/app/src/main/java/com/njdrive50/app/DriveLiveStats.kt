@@ -212,3 +212,73 @@ internal object DriveLiveState {
         )
     }
 }
+
+internal enum class DriveGpsHealthStatus {
+    INACTIVE,
+    WAITING,
+    HEALTHY,
+    FIRST_FIX_TIMEOUT,
+    STALE
+}
+
+/**
+ * Process-local subscription health. All inputs use elapsed realtime, never
+ * wall time. Fresh callbacks alone do not prove that the measured fix is fresh.
+ *
+ * These thresholds control warnings only. This helper cannot pause a drive,
+ * change duration, reject raw evidence, or decide location accuracy/quality.
+ * Its caller serializes access and clears it when a subscription ends.
+ */
+internal class DriveGpsHealth(
+    private val firstFixTimeoutMs: Long = 60_000L,
+    private val staleFixTimeoutMs: Long = 30_000L
+) {
+    init {
+        require(firstFixTimeoutMs > 0L && staleFixTimeoutMs > 0L)
+    }
+
+    private var subscriptionStartedAtElapsedMs: Long? = null
+    private var latestFreshFixElapsedMs: Long? = null
+
+    fun start(nowElapsedMs: Long) {
+        require(nowElapsedMs >= 0L)
+        subscriptionStartedAtElapsedMs = nowElapsedMs
+        latestFreshFixElapsedMs = null
+    }
+
+    fun clear() {
+        subscriptionStartedAtElapsedMs = null
+        latestFreshFixElapsedMs = null
+    }
+
+    /** Returns true only when this subscription gains newer, recent evidence. */
+    fun observeFix(fixElapsedMs: Long, nowElapsedMs: Long): Boolean {
+        require(nowElapsedMs >= 0L)
+        if (subscriptionStartedAtElapsedMs == null || fixElapsedMs <= 0L ||
+            fixElapsedMs > nowElapsedMs || nowElapsedMs - fixElapsedMs >= staleFixTimeoutMs) {
+            return false
+        }
+        val previous = latestFreshFixElapsedMs
+        if (previous != null && fixElapsedMs <= previous) return false
+        latestFreshFixElapsedMs = fixElapsedMs
+        return true
+    }
+
+    fun statusAt(nowElapsedMs: Long): DriveGpsHealthStatus {
+        require(nowElapsedMs >= 0L)
+        val started = subscriptionStartedAtElapsedMs ?: return DriveGpsHealthStatus.INACTIVE
+        val fix = latestFreshFixElapsedMs
+        if (fix != null) {
+            return if ((nowElapsedMs - fix).coerceAtLeast(0L) >= staleFixTimeoutMs) {
+                DriveGpsHealthStatus.STALE
+            } else {
+                DriveGpsHealthStatus.HEALTHY
+            }
+        }
+        return if ((nowElapsedMs - started).coerceAtLeast(0L) >= firstFixTimeoutMs) {
+            DriveGpsHealthStatus.FIRST_FIX_TIMEOUT
+        } else {
+            DriveGpsHealthStatus.WAITING
+        }
+    }
+}

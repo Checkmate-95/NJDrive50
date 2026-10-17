@@ -184,6 +184,7 @@ class DriveTrackingService : Service() {
 
     // Evidence for this location subscription, not reconstructed from Room.
     private var lastFixArrivalElapsedMs: Long? = null
+    private val gpsHealth = DriveGpsHealth()
 
     private var distanceTracker = DriveDistanceTracker()
     private var storedPointCount = 0
@@ -1119,6 +1120,7 @@ class DriveTrackingService : Service() {
         consecutivePointFailures = 0
         lastHeartbeatAttemptElapsedMs = null
         lastFixArrivalElapsedMs = null
+        gpsHealth.clear()
 
         distanceTracker = DriveDistanceTracker()
         storedPointCount = 0
@@ -1961,6 +1963,18 @@ class DriveTrackingService : Service() {
         activeClockRunning = false
     }
 
+    private fun currentGpsWarning(nowElapsedMs: Long): String? {
+        if (activeDriveId == null || locationCallback == null || isPaused ||
+            isStopping || recoveryBlocked || !activeClockRunning) return null
+        return when (gpsHealth.statusAt(nowElapsedMs)) {
+            DriveGpsHealthStatus.FIRST_FIX_TIMEOUT ->
+                "Waiting for location updates. Time continues; mileage may be incomplete."
+            DriveGpsHealthStatus.STALE ->
+                "Location updates are delayed. Time continues; mileage may be incomplete."
+            else -> null
+        }
+    }
+
     private fun publishLiveStats() {
         if (isDestroying) return
 
@@ -1976,6 +1990,7 @@ class DriveTrackingService : Service() {
         // Use exactly one monotonic instant for duration and publication.
         val nowElapsedMs = SystemClock.elapsedRealtime()
         val hasBoundDrive = activeDriveId != null
+        val gpsWarning = currentGpsWarning(nowElapsedMs)
 
         DriveLiveState.publish(
             DriveLiveStats(
@@ -2004,8 +2019,8 @@ class DriveTrackingService : Service() {
                     if (hasBoundDrive) lastStoredPointAtMs else null,
                 lastFixArrivalElapsedMs =
                     if (hasBoundDrive) lastFixArrivalElapsedMs else null,
-                errorCode = lastErrorCode,
-                lastError = lastError
+                errorCode = lastErrorCode ?: gpsWarning?.let { LiveErrorCodes.NO_LOCATION_UPDATES },
+                lastError = lastError ?: gpsWarning
             ),
             nowElapsedMs = nowElapsedMs
         )
@@ -2031,6 +2046,7 @@ class DriveTrackingService : Service() {
         lastHeartbeatAttemptElapsedMs = null
         unfinishedSessionCount = null
         lastFixArrivalElapsedMs = null
+        gpsHealth.clear()
 
         distanceTracker = DriveDistanceTracker()
         storedPointCount = 0
@@ -2076,6 +2092,7 @@ class DriveTrackingService : Service() {
         if (locationCallback != null) return
 
         lastFixArrivalElapsedMs = null
+        gpsHealth.clear()
         locationGeneration++
         val generation = locationGeneration
 
@@ -2136,6 +2153,7 @@ class DriveTrackingService : Service() {
                     }
                 }
             }
+            gpsHealth.start(SystemClock.elapsedRealtime())
         } catch (timeout: TimeoutCancellationException) {
             stopLocationUpdates()
             throw ServiceCommandException(
@@ -2159,6 +2177,7 @@ class DriveTrackingService : Service() {
     private fun stopLocationUpdates() {
         locationGeneration++
         lastFixArrivalElapsedMs = null
+        gpsHealth.clear()
 
         val callback = locationCallback ?: return
         locationCallback = null
@@ -2204,7 +2223,16 @@ class DriveTrackingService : Service() {
             return
         }
 
-        lastFixArrivalElapsedMs = SystemClock.elapsedRealtime()
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        val previousWarning = currentGpsWarning(nowElapsedMs)
+        lastFixArrivalElapsedMs = nowElapsedMs
+        // Health uses measured fix time; callback arrival remains separate.
+        // Keep the existing raw-point recording path even for old evidence.
+        if (location.latitude.isFinite() && location.longitude.isFinite() &&
+            location.latitude in -90.0..90.0 && location.longitude in -180.0..180.0) {
+            gpsHealth.observeFix(location.elapsedRealtimeNanos / 1_000_000L, nowElapsedMs)
+        }
+        if (previousWarning != currentGpsWarning(nowElapsedMs)) updateNotification()
         renewWakeLock()
 
         enqueue(
@@ -2332,9 +2360,11 @@ class DriveTrackingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val gpsWarning = currentGpsWarning(SystemClock.elapsedRealtime())
         val text = when {
             isStopping -> "Saving drive."
             lastError != null -> checkNotNull(lastError)
+            gpsWarning != null -> gpsWarning
             multipleSessionsHeld -> "Multiple unfinished drives need attention."
             recoveryBlocked -> "Drive recovery needs attention."
             isPaused -> "Drive tracking is paused."
@@ -2362,7 +2392,7 @@ class DriveTrackingService : Service() {
         }
 
         val progress = if (hasBoundDrive) {
-            "$clockText Â· $mileageText"
+            "$clockText Ã‚Â· $mileageText"
         } else {
             null
         }

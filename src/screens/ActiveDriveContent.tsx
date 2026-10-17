@@ -211,6 +211,7 @@ function ActiveDriveContent({
   setCurrentDrive,
 }: ActiveDriveContentProps) {
   const [locationError, setLocationError] = useState<string | null>(null)
+  const [liveWatchError, setLiveWatchError] = useState<string | null>(null)
   const [showStopConfirm, setShowStopConfirm] = useState(false)
   const [isPreparingStop, setIsPreparingStop] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
@@ -240,8 +241,8 @@ function ActiveDriveContent({
   } = useActiveDriveStore()
 
   // driveId now lives in the persisted store (session.driveId), not a
-  // component ref Ã¢â‚¬â€ it must survive unmount/remount (e.g. navigating to
-  // Home and back via the "Drive Active Ã¢â‚¬â€ tap to resume" banner) or
+  // component ref ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â it must survive unmount/remount (e.g. navigating to
+  // Home and back via the "Drive Active ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â tap to resume" banner) or
   // pause/resume/stop would silently lose their target driveId.
   const driveId = session.driveId
 
@@ -578,6 +579,7 @@ function ActiveDriveContent({
   // This watch only keeps speed, heading, and provisional solar status
   // responsive while Active Drive is visible and running.
   useEffect(() => {
+    setLiveWatchError(null)
     if (!session.isRunning) return
 
     let cancelled = false
@@ -594,7 +596,7 @@ function ActiveDriveContent({
 
           if (!granted) {
             if (!cancelled && mountedRef.current) {
-              setLocationError(
+              setLiveWatchError(
                 "Location access is needed to verify sunlight and darkness hours."
               )
             }
@@ -623,7 +625,7 @@ function ActiveDriveContent({
             if (cancelled || !mountedRef.current) return
 
             if (error || !position) {
-              setLocationError(
+              setLiveWatchError(
                 "Location updates are unavailable. Time will remain unverified until location returns."
               )
               return
@@ -679,7 +681,7 @@ function ActiveDriveContent({
               })
             }
 
-            setLocationError(null)
+            setLiveWatchError(null)
 
             tick(
               {
@@ -716,7 +718,7 @@ function ActiveDriveContent({
         console.warn("[LiveWatch] Failed to start:", error)
 
         if (!cancelled && mountedRef.current) {
-          setLocationError(
+          setLiveWatchError(
             "Location updates are unavailable. Time will remain unverified until location returns."
           )
         }
@@ -797,7 +799,11 @@ function ActiveDriveContent({
     ? "--:--:--"
     : formatTime(displayedMs)
   const displayedMiles = nativeStats?.distanceMeters === null ? null : session.liveMiles
-  const displayedError = locationError ?? nativeReadError ?? nativeStats?.errorMessage ?? null
+  // Native recording health comes from the service, independently of this
+  // screen's optional speed/heading watcher. Watch success cannot clear an
+  // unrelated command error, and watch failure cannot label native time unverified.
+  const displayedError = locationError ?? nativeReadError ?? nativeStats?.errorMessage ??
+    (Capacitor.isNativePlatform() ? null : liveWatchError)
 
   const currentSpeed = session.currentSpeed
 
@@ -1235,7 +1241,7 @@ function ActiveDriveContent({
           {session.exceededMaxDuration && (
             <div className="mt-2 rounded-lg border border-red-300/40 bg-red-100/10 px-3 py-2 text-center">
               <p className="text-[10px] font-semibold text-red-200">
-                Drive exceeded maximum duration â€” please stop and save.
+                Drive exceeded maximum duration Ã¢â‚¬â€ please stop and save.
               </p>
             </div>
           )}
@@ -1290,7 +1296,7 @@ function ActiveDriveContent({
               <span className="text-[11px] font-semibold tracking-wide text-[#f9c80e]">
                 View full dashboard
               </span>
-              <span className="text-[11px] text-[#f9c80e]">â†’</span>
+              <span className="text-[11px] text-[#f9c80e]">Ã¢â€ â€™</span>
             </button>
           )}
         </section>
@@ -1327,7 +1333,7 @@ function ActiveDriveContent({
                   Distance
                 </p>
                 <p className="whitespace-nowrap text-xl font-black tabular-nums leading-tight">
-                  {displayedMiles === null ? "â€”" : safeNumber(displayedMiles).toFixed(1)}
+                  {displayedMiles === null ? "Ã¢â‚¬â€" : safeNumber(displayedMiles).toFixed(1)}
                   <span className="ml-1 text-xs font-bold text-[#0A1E5E]/55">
                     mi
                   </span>
@@ -1539,7 +1545,7 @@ function ActiveDriveContent({
     return
   }
 
-  // Permissions granted Ã¢â‚¬â€ do NOT auto-start. The user must tap
+  // Permissions granted ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â do NOT auto-start. The user must tap
   // Start Timer again now that permissions are in place.
 }}
 

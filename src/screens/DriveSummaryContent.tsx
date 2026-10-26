@@ -177,8 +177,8 @@ export default function DriveSummaryContent({
       : "—"
 
   const heroDurationTitle = hasActiveDrive
-    ? "Active Drive Duration"
-    : "Last Session Duration"
+  ? "Active Duration"
+  : "Last Drive Active Duration"
 
   const sessionBadgeLabel = hasActiveDrive
     ? activeSession?.isRunning
@@ -238,20 +238,23 @@ export default function DriveSummaryContent({
           </div>
 
           <div className="mt-4 rounded-2xl border border-white/12 bg-white/10 p-4">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <p className="text-[11px] uppercase tracking-[0.2em] text-[#f9c80e]/85">
-                  {heroDurationTitle}
-                </p>
-                <p className="mt-2 overflow-hidden text-ellipsis whitespace-nowrap text-[clamp(1.75rem,7vw,3.4rem)] font-black leading-none tracking-[0.08em] tabular-nums">
-                  {heroDurationLabel}
-                </p>
-              </div>
-              <div className="w-fit rounded-full border border-white/15 bg-white/10 px-3 py-1 text-[11px] font-bold tracking-[0.14em] text-white/85">
-                {sessionBadgeLabel}
-              </div>
-            </div>
-          </div>
+  <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+    <div>
+      <p className="text-[11px] uppercase tracking-[0.2em] text-[#f9c80e]/85">
+        {heroDurationTitle}
+      </p>
+      <p className="mt-2 overflow-hidden text-ellipsis whitespace-nowrap text-[clamp(1.75rem,7vw,3.4rem)] font-black leading-none tracking-[0.08em] tabular-nums">
+        {heroDurationLabel}
+      </p>
+      <p className="mt-2 text-xs leading-relaxed text-white/75">
+        Excludes setup time and pauses.
+      </p>
+    </div>
+    <div className="w-fit rounded-full border border-white/15 bg-white/10 px-3 py-1 text-[11px] font-bold tracking-[0.14em] text-white/85">
+      {sessionBadgeLabel}
+    </div>
+  </div>
+</div>
         </div>
 
         <div className="mt-5 rounded-2xl border border-[#f9c80e]/30 bg-[#08194A] px-4 py-3 text-white shadow-sm">

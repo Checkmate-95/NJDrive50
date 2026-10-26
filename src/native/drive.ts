@@ -239,6 +239,10 @@ export interface NativeDriveLiveStats {
   // ROOM duration stops at saved evidence and never runs forward.
   // Null means timing cannot safely be reconstructed.
   activeDurationMs: number | null
+  // Missing/null means this native build cannot supply a lighting split.
+  dayDurationMs?: number | null
+  nightDurationMs?: number | null
+  unverifiedDurationMs?: number | null
   activeDurationRunning: boolean
   durationExtrapolationCapped: boolean
 

@@ -272,7 +272,7 @@ export const DriveMapPanel = ({
           boxShadow: "0 4px 12px rgba(0,0,0,0.15)",
         }}
       >
-        â˜°
+        {"\u2630"}
       </button>
 
       {showOptions && (

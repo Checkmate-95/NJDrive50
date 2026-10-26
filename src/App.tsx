@@ -159,7 +159,7 @@ function LoadingScreen({
   return (
     <div className="flex min-h-dvh w-full items-center justify-center bg-[#08194A]">
       <div className="rounded-2xl bg-white/10 px-6 py-4 text-sm font-semibold text-white backdrop-blur-sm">
-        {message ?? "Loadingâ€¦"}
+        {message ?? "Loading..."}
         {onRetry && (
           <button
             type="button"
@@ -177,7 +177,7 @@ function LoadingScreen({
 export default function App() {
   const viteMode = import.meta.env?.MODE
   if (viteMode !== "production") {
-    console.log("ðŸ”¥ NJDrive50 app loaded")
+    console.log("NJDrive50 app loaded")
   }
 
   const { screen, setScreen, stack, goBack, resetTo } = useNav()
@@ -446,7 +446,7 @@ export default function App() {
     >
       <MapProvider>
         <ErrorBoundary key={safeScreen}>
-          <Suspense fallback={<div>Loadingâ€¦</div>}>
+          <Suspense fallback={<div>Loading...</div>}>
             {renderScreen()}
           </Suspense>
         </ErrorBoundary>

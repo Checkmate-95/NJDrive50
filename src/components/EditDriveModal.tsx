@@ -43,26 +43,48 @@ const FOCUSABLE_SELECTOR = [
 
 function toLocalInputValue(iso: string) {
   const date = new Date(iso)
+  if (!Number.isFinite(date.getTime())) return ""
 
   const local = new Date(
     date.getTime() - date.getTimezoneOffset() * 60000
   )
 
-  return local.toISOString().slice(0, 16)
+  return local.toISOString().slice(0, 19)
+}
+
+function formatMilesInput(value: number) {
+  return Number.isFinite(value) ? value.toFixed(2) : ""
 }
 
 function parseLocalDateTime(value: string) {
   if (!value) return null
 
   const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? null : parsed
+  return Number.isFinite(parsed.getTime()) ? parsed : null
+}
+
+// Preserve the original instant, including milliseconds and UTC offset,
+// when its displayed value has not changed.
+function resolveInputDate(value: string, original: string) {
+  if (value && value === toLocalInputValue(original)) {
+    const date = new Date(original)
+    return Number.isFinite(date.getTime()) ? date : null
+  }
+
+  return parseLocalDateTime(value)
 }
 
 function parseMilesInput(value: string) {
   if (value.trim() === "") return null
 
-  const parsed = Number.parseFloat(value)
+  const parsed = Number(value)
   return Number.isFinite(parsed) ? parsed : null
+}
+
+function nonNegativeHours(value: number | undefined) {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, value)
+    : 0
 }
 
 export function EditDriveModal({
@@ -83,7 +105,7 @@ export function EditDriveModal({
   const endErrorId = useId()
   const milesErrorId = useId()
 
-  // Parent should use key={entry.id} when changing the selected drive.
+  // Parent uses key={entry.id} when selecting a drive.
   const [startInput, setStartInput] = useState(() =>
     toLocalInputValue(entry.startTime)
   )
@@ -93,11 +115,15 @@ export function EditDriveModal({
   )
 
   const [miles, setMiles] = useState(() =>
-    String(entry.miles ?? "")
+    formatMilesInput(entry.miles)
   )
 
   const [errors, setErrors] = useState<ValidationErrors>({})
   const [isSaving, setIsSaving] = useState(false)
+
+  const timesChanged =
+    startInput !== toLocalInputValue(entry.startTime) ||
+    endInput !== toLocalInputValue(entry.endTime)
 
   function requestClose() {
     if (!saveInFlightRef.current) onClose()
@@ -119,7 +145,6 @@ export function EditDriveModal({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault()
-
         if (!saveInFlightRef.current) onClose()
         return
       }
@@ -152,15 +177,22 @@ export function EditDriveModal({
         document.activeElement as HTMLElement | null
 
       if (e.shiftKey) {
-        if (active === first || active === dialog) {
+        if (
+          active === first ||
+          active === dialog ||
+          !dialog.contains(active)
+        ) {
           e.preventDefault()
           last.focus()
         }
-
         return
       }
 
-      if (active === last) {
+      if (
+        active === last ||
+        active === dialog ||
+        !dialog.contains(active)
+      ) {
         e.preventDefault()
         first.focus()
       }
@@ -177,18 +209,27 @@ export function EditDriveModal({
   }, [open, onClose])
 
   const computedDuration = useMemo(() => {
-    const start = parseLocalDateTime(startInput)
-    const end = parseLocalDateTime(endInput)
+    const start = resolveInputDate(
+      startInput,
+      entry.startTime
+    )
+    const end = resolveInputDate(endInput, entry.endTime)
 
     if (!start || !end || end <= start) return null
 
-    return (
-      (end.getTime() - start.getTime()) /
-      (1000 * 60 * 60)
-    )
-  }, [startInput, endInput])
+    if (!timesChanged) {
+      return entry.totalDurationHours
+    }
 
-  if (!open) return null
+    return (end.getTime() - start.getTime()) / 3_600_000
+  }, [
+    timesChanged,
+    startInput,
+    endInput,
+    entry.startTime,
+    entry.endTime,
+    entry.totalDurationHours,
+  ])
 
   function validateForm():
     | {
@@ -200,8 +241,11 @@ export function EditDriveModal({
     | { ok: false } {
     const nextErrors: ValidationErrors = {}
 
-    const start = parseLocalDateTime(startInput)
-    const end = parseLocalDateTime(endInput)
+    const start = resolveInputDate(
+      startInput,
+      entry.startTime
+    )
+    const end = resolveInputDate(endInput, entry.endTime)
     const milesValue = parseMilesInput(miles)
 
     if (!start) {
@@ -222,7 +266,12 @@ export function EditDriveModal({
       nextErrors.miles = "Miles cannot be negative."
     }
 
-    if (Object.keys(nextErrors).length > 0) {
+    if (
+      Object.keys(nextErrors).length > 0 ||
+      !start ||
+      !end ||
+      milesValue === null
+    ) {
       nextErrors.form =
         "Please fix the highlighted fields before saving."
 
@@ -234,9 +283,9 @@ export function EditDriveModal({
 
     return {
       ok: true,
-      start: start!,
-      end: end!,
-      milesValue: milesValue!,
+      start,
+      end,
+      milesValue,
     }
   }
 
@@ -246,23 +295,70 @@ export function EditDriveModal({
     const result = validateForm()
     if (!result.ok) return
 
-    const totalDurationHours =
-      (result.end.getTime() - result.start.getTime()) /
-      (1000 * 60 * 60)
+    const milesChanged =
+      result.milesValue !==
+      parseMilesInput(formatMilesInput(entry.miles))
+
+    if (!timesChanged && !milesChanged) {
+      onClose()
+      return
+    }
 
     const updated: DriveEntry = {
       ...entry,
-      startTime: result.start.toISOString(),
-      endTime: result.end.toISOString(),
-      totalDurationHours,
-      miles: result.milesValue,
+      miles: milesChanged ? result.milesValue : entry.miles,
+    }
+
+    if (milesChanged) {
+      updated.milesSource = undefined
+    }
+
+    if (timesChanged) {
+      updated.startTime = result.start.toISOString()
+      updated.endTime = result.end.toISOString()
+
+      const totalDurationHours =
+        (result.end.getTime() - result.start.getTime()) /
+        3_600_000
+
+      const day = nonNegativeHours(entry.dayDurationHours)
+      const night = nonNegativeHours(entry.nightDurationHours)
+      const unverified = nonNegativeHours(
+        entry.unverifiedDurationHours
+      )
+
+      const bucketSum = day + night + unverified
+      const scale =
+        bucketSum > 0 ? totalDurationHours / bucketSum : 0
+
+      updated.totalDurationHours = totalDurationHours
+      updated.dayDurationHours = day * scale
+      updated.nightDurationHours = night * scale
+      updated.unverifiedDurationHours =
+        bucketSum > 0
+          ? unverified * scale
+          : totalDurationHours
+
+      // Edited timestamps no longer match the original
+      // verified lighting evidence.
+      updated.verifiedNightDurationHours = 0
+      updated.isVerifiedDay = false
+      updated.nightCalcMode = "estimated"
+      updated.needsReview = true
+
+      updated.dayRangeStartMs = null
+      updated.dayRangeEndMs = null
+      updated.nightRangeStartMs = null
+      updated.nightRangeEndMs = null
     }
 
     saveInFlightRef.current = true
     setIsSaving(true)
 
+    let saved: DriveEntry
+
     try {
-      await updateDriveInHistory(updated)
+      saved = await updateDriveInHistory(updated)
     } catch {
       setErrors({
         form:
@@ -274,20 +370,10 @@ export function EditDriveModal({
       setIsSaving(false)
     }
 
-    onSaved(updated)
+    onSaved(saved)
   }
 
-  const startDescribedBy = errors.start
-    ? startErrorId
-    : undefined
-
-  const endDescribedBy = errors.end
-    ? endErrorId
-    : undefined
-
-  const milesDescribedBy = errors.miles
-    ? milesErrorId
-    : undefined
+  if (!open) return null
 
   return (
     <div
@@ -304,7 +390,7 @@ export function EditDriveModal({
           errors.form ? ` ${formErrorId}` : ""
         }`}
         tabIndex={-1}
-        className="w-full max-w-lg rounded-3xl border border-[#08194A]/10 bg-white p-5 text-[#08194A] shadow-[0_12px_30px_rgba(0,0,0,0.06)] outline-none sm:p-6 max-h-[85vh] overflow-y-auto"
+        className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-3xl border border-[#08194A]/10 bg-white p-5 text-[#08194A] shadow-[0_12px_30px_rgba(0,0,0,0.06)] outline-none sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">
@@ -324,8 +410,8 @@ export function EditDriveModal({
               id={descriptionId}
               className="mt-2 max-w-md text-sm leading-6 text-[#08194A]/65"
             >
-              Adjust the saved time range and mileage for this
-              drive entry, then save your changes.
+              Adjust the saved time range and mileage for
+              this drive entry, then save your changes.
             </p>
           </div>
 
@@ -364,20 +450,19 @@ export function EditDriveModal({
               ref={startInputRef}
               id="edit-drive-start"
               type="datetime-local"
+              step="1"
               disabled={isSaving}
-              aria-invalid={
-                errors.start ? "true" : undefined
+              aria-invalid={errors.start ? "true" : undefined}
+              aria-describedby={
+                errors.start ? startErrorId : undefined
               }
-              aria-describedby={startDescribedBy}
-              className={`min-h-[48px] w-full rounded-2xl bg-[#F8FAFD] px-4 py-3 text-sm text-[#08194A] outline-none transition placeholder:text-[#08194A]/35 focus:bg-white focus:ring-2 ${
+              className={`min-h-[48px] min-w-0 w-full rounded-2xl bg-[#F8FAFD] px-4 py-3 text-sm text-[#08194A] outline-none transition focus:bg-white focus:ring-2 ${
                 errors.start
                   ? "border border-red-300 focus:border-red-400 focus:ring-red-100"
                   : "border border-[#08194A]/10 focus:border-[#08194A]/20 focus:ring-[#08194A]/8"
               }`}
               value={startInput}
-              onChange={(e) =>
-                setStartInput(e.target.value)
-              }
+              onChange={(e) => setStartInput(e.target.value)}
             />
 
             {errors.start && (
@@ -401,20 +486,19 @@ export function EditDriveModal({
             <input
               id="edit-drive-end"
               type="datetime-local"
+              step="1"
               disabled={isSaving}
-              aria-invalid={
-                errors.end ? "true" : undefined
+              aria-invalid={errors.end ? "true" : undefined}
+              aria-describedby={
+                errors.end ? endErrorId : undefined
               }
-              aria-describedby={endDescribedBy}
-              className={`min-h-[48px] w-full rounded-2xl bg-[#F8FAFD] px-4 py-3 text-sm text-[#08194A] outline-none transition placeholder:text-[#08194A]/35 focus:bg-white focus:ring-2 ${
+              className={`min-h-[48px] min-w-0 w-full rounded-2xl bg-[#F8FAFD] px-4 py-3 text-sm text-[#08194A] outline-none transition focus:bg-white focus:ring-2 ${
                 errors.end
                   ? "border border-red-300 focus:border-red-400 focus:ring-red-100"
                   : "border border-[#08194A]/10 focus:border-[#08194A]/20 focus:ring-[#08194A]/8"
               }`}
               value={endInput}
-              onChange={(e) =>
-                setEndInput(e.target.value)
-              }
+              onChange={(e) => setEndInput(e.target.value)}
             />
 
             {errors.end && (
@@ -442,11 +526,11 @@ export function EditDriveModal({
               inputMode="decimal"
               step="0.01"
               min="0"
-              aria-invalid={
-                errors.miles ? "true" : undefined
+              aria-invalid={errors.miles ? "true" : undefined}
+              aria-describedby={
+                errors.miles ? milesErrorId : undefined
               }
-              aria-describedby={milesDescribedBy}
-              className={`min-h-[48px] w-full rounded-2xl bg-[#F8FAFD] px-4 py-3 text-sm text-[#08194A] outline-none transition placeholder:text-[#08194A]/35 focus:bg-white focus:ring-2 ${
+              className={`min-h-[48px] w-full rounded-2xl bg-[#F8FAFD] px-4 py-3 text-sm text-[#08194A] outline-none transition focus:bg-white focus:ring-2 ${
                 errors.miles
                   ? "border border-red-300 focus:border-red-400 focus:ring-red-100"
                   : "border border-[#08194A]/10 focus:border-[#08194A]/20 focus:ring-[#08194A]/8"
@@ -468,7 +552,9 @@ export function EditDriveModal({
 
         <div className="mt-5 rounded-2xl border border-[#08194A]/8 bg-[#F7F9FC] px-4 py-3">
           <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#08194A]/45">
-            Calculated Duration
+            {timesChanged
+              ? "Edited Duration"
+              : "Recorded Active Duration"}
           </p>
 
           <p className="mt-1 text-sm font-semibold text-[#08194A]">
@@ -478,21 +564,21 @@ export function EditDriveModal({
           </p>
         </div>
 
-        <div className="mt-4 rounded-xl bg-[#FFF7DB] border border-[#f9c80e]/40 p-3 text-sm text-[#8A6500]">
-          <strong>Note:</strong> Editing updates the saved
-          timestamps, total duration, and mileage.
+        <div className="mt-4 rounded-xl border border-[#f9c80e]/40 bg-[#FFF7DB] p-3 text-sm text-[#8A6500]">
+          <strong>Note:</strong> Mileage-only changes preserve
+          recorded active duration and lighting hours.
 
           <details className="mt-2">
             <summary className="cursor-pointer text-[#8A6500]/80 underline">
               More info
             </summary>
 
-            <p className="mt-2 text-[#8A6500]">
-              The solar calculation is not rerun. If the
-              edited total is shorter than the existing
-              day/night and unverified hours combined,
-              those hour amounts may be reduced to fit
-              the edited total.
+            <p className="mt-2">
+              Changing either timestamp uses the full edited
+              time range as the duration, including any pauses.
+              Existing day, night, and unverified hours are
+              adjusted proportionally. Lighting is not
+              recalculated, and the entry is marked Estimated.
             </p>
           </details>
         </div>

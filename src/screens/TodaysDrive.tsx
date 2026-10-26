@@ -231,9 +231,12 @@ export default function TodaysDrive({ drive }: TodaysDriveProps) {
           )}
 
           <p>
-            <strong>Total Duration:</strong>{" "}
-            {formatHours(totalDurationHours)}
-          </p>
+  <strong>Active Duration:</strong>{" "}
+  {formatHours(totalDurationHours)}
+  <span className="mt-1 block text-xs text-[#0A1E5E]/65">
+    Excludes setup time and pauses.
+  </span>
+</p>
 
           <p>
             <strong>Lighting:</strong> {lightingLabel}

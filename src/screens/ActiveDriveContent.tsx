@@ -70,6 +70,14 @@ function formatHours(hours: number): string {
   return `${Math.max(0, hours).toFixed(2)} hr`
 }
 
+// Native lighting values are read-time snapshots, refreshed by native sync.
+// Missing evidence must not look like a measured zero.
+function formatLightingHours(milliseconds: number | null | undefined): string {
+  return typeof milliseconds === "number" && Number.isFinite(milliseconds) && milliseconds >= 0
+    ? formatHours(milliseconds / 3_600_000)
+    : "--"
+}
+
 function sameCoord(
   a: RouteCoord | null | undefined,
   b: RouteCoord | null | undefined
@@ -240,10 +248,8 @@ function ActiveDriveContent({
     setOutsideTemp,
   } = useActiveDriveStore()
 
-  // driveId now lives in the persisted store (session.driveId), not a
-  // component ref ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â it must survive unmount/remount (e.g. navigating to
-  // Home and back via the "Drive Active ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â tap to resume" banner) or
-  // pause/resume/stop would silently lose their target driveId.
+  // Keep driveId in the persisted session so navigation and remounting
+  // preserve the target for pause, resume, and stop commands.
   const driveId = session.driveId
 
   const clearLiveWatch = useCallback(() => {
@@ -1309,7 +1315,7 @@ function ActiveDriveContent({
           {session.exceededMaxDuration && (
             <div className="mt-2 rounded-lg border border-red-300/40 bg-red-100/10 px-3 py-2 text-center">
               <p className="text-[10px] font-semibold text-red-200">
-                Drive exceeded maximum duration Ã¢â‚¬â€ please stop and save.
+                Drive exceeded maximum duration - please stop and save.
               </p>
             </div>
           )}
@@ -1364,7 +1370,7 @@ function ActiveDriveContent({
               <span className="text-[11px] font-semibold tracking-wide text-[#f9c80e]">
                 View full dashboard
               </span>
-              <span className="text-[11px] text-[#f9c80e]">Ã¢â€ â€™</span>
+              <span className="text-[11px] text-[#f9c80e]">{"\u2192"}</span>
             </button>
           )}
         </section>
@@ -1387,21 +1393,25 @@ function ActiveDriveContent({
             </div>
 
             <div className="mt-4 flex flex-col gap-2">
-              <div className="flex items-center justify-between rounded-xl border border-[#0A1E5E]/12 bg-[#F7F9FC] px-4 py-2.5 shadow-sm">
-                <p className="text-[10px] uppercase tracking-[0.16em] text-[#0A1E5E]/50">
-                  Duration
-                </p>
-                <p className="whitespace-nowrap text-xl font-black tabular-nums leading-tight">
-                  {formattedElapsed}
-                </p>
-              </div>
+  <div className="flex items-center justify-between rounded-xl border border-[#0A1E5E]/12 bg-[#F7F9FC] px-4 py-2.5 shadow-sm">
+    <p className="pr-3 text-[10px] uppercase tracking-[0.16em] text-[#0A1E5E]/50">
+      Active Duration
+    </p>
+    <p className="whitespace-nowrap text-xl font-black tabular-nums leading-tight">
+      {formattedElapsed}
+    </p>
+  </div>
+
+  <p className="px-1 text-[10px] leading-relaxed text-[#0A1E5E]/65">
+    Excludes setup time and pauses.
+  </p>
 
               <div className="flex items-center justify-between rounded-xl border border-[#0A1E5E]/12 bg-[#F7F9FC] px-4 py-2.5 shadow-sm">
                 <p className="text-[10px] uppercase tracking-[0.16em] text-[#0A1E5E]/50">
                   Distance
                 </p>
                 <p className="whitespace-nowrap text-xl font-black tabular-nums leading-tight">
-                  {displayedMiles === null ? "Ã¢â‚¬â€" : safeNumber(displayedMiles).toFixed(1)}
+                  {displayedMiles === null ? "\u2014" : safeNumber(displayedMiles).toFixed(1)}
                   <span className="ml-1 text-xs font-bold text-[#0A1E5E]/55">
                     mi
                   </span>
@@ -1415,7 +1425,7 @@ function ActiveDriveContent({
                   Day
                 </p>
                 <p className="mt-1 text-sm font-bold">
-                  {formatHours(session.dayMs / 3_600_000)}
+                  {formatLightingHours(Capacitor.isNativePlatform() ? nativeStats?.dayDurationMs : session.dayMs)}
                 </p>
               </div>
 
@@ -1424,7 +1434,7 @@ function ActiveDriveContent({
                   Darkness
                 </p>
                 <p className="mt-1 text-sm font-bold">
-                  {formatHours(session.nightMs / 3_600_000)}
+                  {formatLightingHours(Capacitor.isNativePlatform() ? nativeStats?.nightDurationMs : session.nightMs)}
                 </p>
               </div>
 
@@ -1433,7 +1443,7 @@ function ActiveDriveContent({
                   Unverified
                 </p>
                 <p className="mt-1 text-sm font-bold">
-                  {formatHours(session.unverifiedMs / 3_600_000)}
+                  {formatLightingHours(Capacitor.isNativePlatform() ? nativeStats?.unverifiedDurationMs : session.unverifiedMs)}
                 </p>
               </div>
             </div>

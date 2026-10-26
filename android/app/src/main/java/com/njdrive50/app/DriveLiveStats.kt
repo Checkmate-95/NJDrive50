@@ -80,7 +80,12 @@ internal data class DriveLiveStats(
     val errorCode: String? = null,
     val lastError: String? = null,
     // Native-only: unknown/rebuilding mileage must not appear as a measured zero.
-    val distanceAvailable: Boolean = true
+    val distanceAvailable: Boolean = true,
+    // Native-only inputs. Only calculated duration fields cross the bridge.
+    val lightingRuntime: DriveRuntimeState? = null,
+    val lightingLatitude: Double? = null,
+    val lightingLongitude: Double? = null,
+    val lightingMeasuredAtWallMs: Long? = null
 )
 
 /**
@@ -166,6 +171,18 @@ internal fun DriveLiveStats.toJsFields(
     },
     "errorCode" to errorCode,
     "errorMessage" to lastError
+) + DriveLiveLighting.fields(
+    durationMs = activeDurationAt(nowElapsedMs, maxExtrapolationMs),
+    driveId = driveId,
+    startedAtMs = startedAtMs,
+    throughMs = lightingMeasuredAtWallMs?.let { wall ->
+        wall + if (activeDurationRunning && state == DriveRunState.ACTIVE) {
+            (nowElapsedMs - publishedAtElapsedMs).coerceIn(0L, maxExtrapolationMs)
+        } else 0L
+    },
+    runtime = lightingRuntime,
+    latitude = lightingLatitude,
+    longitude = lightingLongitude
 )
 
 /**

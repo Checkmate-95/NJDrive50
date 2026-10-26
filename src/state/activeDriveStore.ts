@@ -457,6 +457,22 @@ function flushSessionToNow(
   }
 
 
+  // Android owns accumulated lighting time, including pauses and background
+  // intervals. JS still updates the live solar label from available location.
+  if (Capacitor.isNativePlatform()) {
+    const effectiveCoord = coord ?? session.lastCoord ?? session.startCoord
+    const validCoord = isValidCoord(effectiveCoord) ? effectiveCoord : null
+    return {
+      ...session,
+      currentMode: validCoord
+        ? getCurrentSolarMode(new Date(now), validCoord.lat, validCoord.lng)
+        : "unverified",
+      solarStatus: getSolarStatus(session.dayMs, session.nightMs, session.unverifiedMs),
+      lastUpdated: now,
+      lastTickAt: now,
+    }
+  }
+
   const totalElapsedMs = now - session.startTime - session.pausedMs
 
 
@@ -689,6 +705,9 @@ export const useActiveDriveStore = create<ActiveDriveStore>()(
             isRunning: running,
             driveId: stats.driveId,
             startTime: stats.startedAtMs,
+            dayMs: normalizeNonNegativeNumber(stats.dayDurationMs),
+            nightMs: normalizeNonNegativeNumber(stats.nightDurationMs),
+            unverifiedMs: normalizeNonNegativeNumber(stats.unverifiedDurationMs),
             liveMiles: typeof distance === "number" && Number.isFinite(distance)
               ? Math.max(0, distance) / 1609.344
               : baseline.liveMiles,

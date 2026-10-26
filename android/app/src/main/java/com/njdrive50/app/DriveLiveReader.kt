@@ -250,6 +250,9 @@ internal object DriveLiveReader {
 
         if (evidence.sessionCount > 1) {
             // Do not choose an arbitrary drive or invent aggregate totals.
+            fields["dayDurationMs"] = null
+            fields["nightDurationMs"] = null
+            fields["unverifiedDurationMs"] = null
             fields["activeDurationMs"] = null
             fields["distanceMeters"] = null
             fields["pointCount"] = null
@@ -313,6 +316,24 @@ internal object DriveLiveReader {
         } else {
             savedDurationMs(runtime, nowWallMs)
         }
+
+        val coordinate = evidence.points.firstOrNull {
+            it.latitude.isFinite() && it.longitude.isFinite() &&
+                it.latitude in -90.0..90.0 && it.longitude in -180.0..180.0
+        }
+        // Saved evidence stops at the pause/heartbeat, never at read time.
+        fields.putAll(DriveLiveLighting.fields(
+            durationMs = fields["activeDurationMs"] as? Long,
+            driveId = session.driveId,
+            startedAtMs = session.startedAtMs,
+            throughMs = runtime?.let {
+                minOf(nowWallMs, it.pausedAtMs ?: it.lastHeartbeatAtMs)
+            },
+            runtime = runtime,
+            latitude = coordinate?.latitude,
+            longitude = coordinate?.longitude,
+            nowMs = nowWallMs
+        ))
 
         fields["errorCode"] = if (
             decision == RecoveryDecision.HOLD_CLOCK

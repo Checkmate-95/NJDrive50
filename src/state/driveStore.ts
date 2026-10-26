@@ -55,7 +55,6 @@ export type DriveEntry = {
   nightRangeEndMs?: number | null
 
   locationEstimated?: boolean
-
   source?: DriveSource
 
   miles: number
@@ -105,15 +104,23 @@ let historyLoadId = 0
 let storageWriteTail: Promise<void> = Promise.resolve()
 const storageEpochs = new Map<string, number>()
 
-function queueStorageWrite(operation: () => Promise<void>): Promise<void> {
+function queueStorageWrite<T>(
+  operation: () => Promise<T>
+): Promise<T> {
   const next = storageWriteTail.then(operation, operation)
-  storageWriteTail = next.catch(() => {})
+
+  storageWriteTail = next.then(
+    () => undefined,
+    () => undefined
+  )
+
   return next
 }
 
 function storageEpoch(userId: string): number {
   return storageEpochs.get(userId) ?? 0
 }
+
 export type NativeHistoryContext = {
   userId: string
   generation: number
@@ -135,162 +142,370 @@ function receiptKey(userId: string): string {
   return `${NATIVE_RECEIPTS_PREFIX}:${userId}`
 }
 
-function readNativeReceipts(userId: string): Map<string, NativeImportReceipt> {
+function readNativeReceipts(
+  userId: string
+): Map<string, NativeImportReceipt> {
   const raw = localStorage.getItem(receiptKey(userId))
   if (!raw) return new Map()
+
   const value: unknown = JSON.parse(raw)
-  const data = value as { version?: unknown; entries?: unknown } | null
+  const data = value as {
+    version?: unknown
+    entries?: unknown
+  } | null
+
   if (data?.version !== 1 || !Array.isArray(data.entries)) {
-    throw new Error("Native import receipts could not be read safely.")
+    throw new Error(
+      "Native import receipts could not be read safely."
+    )
   }
+
   const result = new Map<string, NativeImportReceipt>()
+
   for (const valueEntry of data.entries) {
-    const item = valueEntry as { driveId?: unknown; status?: unknown; routeComplete?: unknown } | null
-    if (!item || typeof item.driveId !== "string" || !item.driveId.trim() ||
-        (item.status !== "saved" && item.status !== "deleted") ||
-        typeof item.routeComplete !== "boolean" || result.has(item.driveId)) {
-      throw new Error("Native import receipts could not be read safely.")
+    const item = valueEntry as {
+      driveId?: unknown
+      status?: unknown
+      routeComplete?: unknown
+    } | null
+
+    if (
+      !item ||
+      typeof item.driveId !== "string" ||
+      !item.driveId.trim() ||
+      (item.status !== "saved" && item.status !== "deleted") ||
+      typeof item.routeComplete !== "boolean" ||
+      result.has(item.driveId)
+    ) {
+      throw new Error(
+        "Native import receipts could not be read safely."
+      )
     }
-    result.set(item.driveId, { status: item.status, routeComplete: item.routeComplete })
+
+    result.set(item.driveId, {
+      status: item.status,
+      routeComplete: item.routeComplete,
+    })
   }
+
   return result
 }
 
-function writeNativeReceipts(userId: string, receipts: Map<string, NativeImportReceipt>): void {
-  localStorage.setItem(receiptKey(userId), JSON.stringify({
-    version: 1,
-    entries: [...receipts].map(([driveId, receipt]) => ({ driveId, ...receipt })),
-  }))
+function writeNativeReceipts(
+  userId: string,
+  receipts: Map<string, NativeImportReceipt>
+): void {
+  localStorage.setItem(
+    receiptKey(userId),
+    JSON.stringify({
+      version: 1,
+      entries: [...receipts].map(([driveId, receipt]) => ({
+        driveId,
+        ...receipt,
+      })),
+    })
+  )
 }
 
-function recordDeletedNativeIds(userId: string, ids: string[]): void {
+function recordDeletedNativeIds(
+  userId: string,
+  ids: string[]
+): void {
   if (!ids.length) return
+
   const receipts = readNativeReceipts(userId)
-  for (const id of ids) receipts.set(id, { status: "deleted", routeComplete: false })
-  // Persist before removing entries, so a failed write cannot resurrect them.
+
+  for (const id of ids) {
+    receipts.set(id, {
+      status: "deleted",
+      routeComplete: false,
+    })
+  }
+
+  // Persist before removing entries, so a failed write
+  // cannot resurrect them.
   writeNativeReceipts(userId, receipts)
 }
 
-export function getNativeHistoryContext(userId: string): NativeHistoryContext {
-  if (!isBrowser() || !historyReady || activeUserId !== userId ||
-      (nativeDeletionCounts.get(userId) ?? 0) > 0) {
-    throw new Error("Account history is not ready for native reconciliation.")
+export function getNativeHistoryContext(
+  userId: string
+): NativeHistoryContext {
+  if (
+    !isBrowser() ||
+    !historyReady ||
+    activeUserId !== userId ||
+    (nativeDeletionCounts.get(userId) ?? 0) > 0
+  ) {
+    throw new Error(
+      "Account history is not ready for native reconciliation."
+    )
   }
+
   return {
-    userId, generation: historyGeneration, epoch: storageEpoch(userId),
+    userId,
+    generation: historyGeneration,
+    epoch: storageEpoch(userId),
     revision: nativeImportRevisions.get(userId) ?? 0,
   }
 }
 
-export function nativeHistoryContextIsCurrent(context: NativeHistoryContext): boolean {
-  return isBrowser() && historyReady && activeUserId === context.userId &&
-    historyGeneration === context.generation && storageEpoch(context.userId) === context.epoch &&
-    (nativeImportRevisions.get(context.userId) ?? 0) === context.revision &&
+export function nativeHistoryContextIsCurrent(
+  context: NativeHistoryContext
+): boolean {
+  return (
+    isBrowser() &&
+    historyReady &&
+    activeUserId === context.userId &&
+    historyGeneration === context.generation &&
+    storageEpoch(context.userId) === context.epoch &&
+    (nativeImportRevisions.get(context.userId) ?? 0) ===
+      context.revision &&
     (nativeDeletionCounts.get(context.userId) ?? 0) === 0
+  )
 }
 
-/** The bridge fences imports while any account-scoped native deletion is pending. */
-export function beginNativeHistoryDeletion(userId: string): () => void {
-  nativeImportRevisions.set(userId, (nativeImportRevisions.get(userId) ?? 0) + 1)
-  nativeDeletionCounts.set(userId, (nativeDeletionCounts.get(userId) ?? 0) + 1)
+/**
+ * The bridge fences imports while any account-scoped
+ * native deletion is pending.
+ */
+export function beginNativeHistoryDeletion(
+  userId: string
+): () => void {
+  nativeImportRevisions.set(
+    userId,
+    (nativeImportRevisions.get(userId) ?? 0) + 1
+  )
+
+  nativeDeletionCounts.set(
+    userId,
+    (nativeDeletionCounts.get(userId) ?? 0) + 1
+  )
+
   let released = false
+
   return () => {
     if (released) return
     released = true
-    nativeDeletionCounts.set(userId, Math.max(0, (nativeDeletionCounts.get(userId) ?? 1) - 1))
-    nativeImportRevisions.set(userId, (nativeImportRevisions.get(userId) ?? 0) + 1)
+
+    nativeDeletionCounts.set(
+      userId,
+      Math.max(
+        0,
+        (nativeDeletionCounts.get(userId) ?? 1) - 1
+      )
+    )
+
+    nativeImportRevisions.set(
+      userId,
+      (nativeImportRevisions.get(userId) ?? 0) + 1
+    )
   }
 }
 
 export function getNativeImportStatus(
-  context: NativeHistoryContext, driveId: string
+  context: NativeHistoryContext,
+  driveId: string
 ): "pending" | "done" | "deleted" {
-  if (!nativeHistoryContextIsCurrent(context)) throw new Error("Account history changed.")
-  const receipt = readNativeReceipts(context.userId).get(driveId)
+  if (!nativeHistoryContextIsCurrent(context)) {
+    throw new Error("Account history changed.")
+  }
+
+  const receipt = readNativeReceipts(context.userId).get(
+    driveId
+  )
+
   if (receipt?.status === "deleted") return "deleted"
-  if (receipt?.routeComplete && driveHistory.some(entry => entry.id === driveId)) return "done"
+
+  if (
+    receipt?.routeComplete &&
+    driveHistory.some((entry) => entry.id === driveId)
+  ) {
+    return "done"
+  }
+
   return "pending"
 }
 
-/** Resolves only after metadata, available blobs, and the receipt are stored. */
+/**
+ * Resolves only after metadata, available blobs,
+ * and the receipt are stored.
+ */
 export async function saveNativeDriveToHistory(
   entry: DriveEntry,
   context: NativeHistoryContext,
   routeComplete: boolean
 ): Promise<DriveEntry | null> {
   const incoming = normalizeDriveEntry(entry)
-  if (!incoming) throw new Error("The native drive could not be mapped to history.")
+
+  if (!incoming) {
+    throw new Error(
+      "The native drive could not be mapped to history."
+    )
+  }
+
   let committed: DriveEntry | null = null
+
   await queueStorageWrite(async () => {
     const requireCurrent = () => {
-      if (!nativeHistoryContextIsCurrent(context)) throw new Error("Account history changed during native save.")
+      if (!nativeHistoryContextIsCurrent(context)) {
+        throw new Error(
+          "Account history changed during native save."
+        )
+      }
     }
+
     requireCurrent()
+
     let receipts = readNativeReceipts(context.userId)
-    if (receipts.get(incoming.id)?.status === "deleted") return
-    const previous = driveHistory.find(value => value.id === incoming.id)
-    // Read an existing blob strictly: a transient read failure must not erase it.
-    const payload = previous ? await loadDriveBlobPayload(incoming.id, context.userId) : undefined
-    requireCurrent()
-    receipts = readNativeReceipts(context.userId)
-    if (receipts.get(incoming.id)?.status === "deleted") return
-    const existing = driveHistory.find(value => value.id === incoming.id)
-    if (previous && !existing) return
-    const route = existing?.routeCoords?.length ? existing.routeCoords
-      : normalizeRouteCoords(payload?.routeCoords) ?? incoming.routeCoords
-    let merged: DriveEntry = existing ? {
-      ...existing,
-      weather: existing.weather ?? incoming.weather,
-      startLatitude: existing.startLatitude ?? incoming.startLatitude,
-      startLongitude: existing.startLongitude ?? incoming.startLongitude,
-      routeCoords: route,
-      teenPhoto: existing.teenPhoto ?? payload?.teenPhoto,
-    } : incoming
-    await saveDriveBlobPayload(incoming.id, {
-      routeCoords: merged.routeCoords, teenPhoto: merged.teenPhoto,
-    }, context.userId)
-    requireCurrent()
-    receipts = readNativeReceipts(context.userId)
-    if (receipts.get(incoming.id)?.status === "deleted") return
-    // User edits made while the blob was being written win over native totals.
-    const latest = driveHistory.find(value => value.id === incoming.id)
-    if (existing && !latest) return
-    if (latest) {
-      merged = { ...latest, weather: latest.weather ?? merged.weather,
-        startLatitude: latest.startLatitude ?? merged.startLatitude,
-        startLongitude: latest.startLongitude ?? merged.startLongitude,
-        routeCoords: latest.routeCoords?.length ? latest.routeCoords : merged.routeCoords,
-        teenPhoto: latest.teenPhoto ?? merged.teenPhoto }
+    if (receipts.get(incoming.id)?.status === "deleted") {
+      return
     }
-    const next = driveHistory.some(value => value.id === incoming.id)
-      ? driveHistory.map(value => value.id === incoming.id ? merged : value)
-      : [...driveHistory, merged].sort((a, b) => a.startTime.localeCompare(b.startTime))
+
+    const previous = driveHistory.find(
+      (value) => value.id === incoming.id
+    )
+
+    // A transient read failure must not erase an existing blob.
+    const payload = previous
+      ? await loadDriveBlobPayload(
+          incoming.id,
+          context.userId
+        )
+      : undefined
+
+    requireCurrent()
+
+    receipts = readNativeReceipts(context.userId)
+    if (receipts.get(incoming.id)?.status === "deleted") {
+      return
+    }
+
+    const existing = driveHistory.find(
+      (value) => value.id === incoming.id
+    )
+
+    if (previous && !existing) return
+
+    const route = existing?.routeCoords?.length
+      ? existing.routeCoords
+      : normalizeRouteCoords(payload?.routeCoords) ??
+        incoming.routeCoords
+
+    let merged: DriveEntry = existing
+      ? {
+          ...existing,
+          weather: existing.weather ?? incoming.weather,
+          startLatitude:
+            existing.startLatitude ?? incoming.startLatitude,
+          startLongitude:
+            existing.startLongitude ??
+            incoming.startLongitude,
+          routeCoords: route,
+          teenPhoto:
+            existing.teenPhoto ?? payload?.teenPhoto,
+        }
+      : incoming
+
+    await saveDriveBlobPayload(
+      incoming.id,
+      {
+        routeCoords: merged.routeCoords,
+        teenPhoto: merged.teenPhoto,
+      },
+      context.userId
+    )
+
+    requireCurrent()
+
+    receipts = readNativeReceipts(context.userId)
+    if (receipts.get(incoming.id)?.status === "deleted") {
+      return
+    }
+
+    // User edits made during a blob write win over native totals.
+    const latest = driveHistory.find(
+      (value) => value.id === incoming.id
+    )
+
+    if (existing && !latest) return
+
+    if (latest) {
+      merged = {
+        ...latest,
+        weather: latest.weather ?? merged.weather,
+        startLatitude:
+          latest.startLatitude ?? merged.startLatitude,
+        startLongitude:
+          latest.startLongitude ?? merged.startLongitude,
+        routeCoords: latest.routeCoords?.length
+          ? latest.routeCoords
+          : merged.routeCoords,
+        teenPhoto: latest.teenPhoto ?? merged.teenPhoto,
+      }
+    }
+
+    const next = driveHistory.some(
+      (value) => value.id === incoming.id
+    )
+      ? driveHistory.map((value) =>
+          value.id === incoming.id ? merged : value
+        )
+      : [...driveHistory, merged].sort((a, b) =>
+          a.startTime.localeCompare(b.startTime)
+        )
+
     const key = getHistoryStorageKey(context.userId)
-    if (!key) throw new Error("An account history key is required.")
-    localStorage.setItem(key, JSON.stringify(next.map(toPersistedDriveEntry)))
+
+    if (!key) {
+      throw new Error(
+        "An account history key is required."
+      )
+    }
+
+    localStorage.setItem(
+      key,
+      JSON.stringify(next.map(toPersistedDriveEntry))
+    )
+
     receipts.set(incoming.id, {
       status: "saved",
-      routeComplete: routeComplete || receipts.get(incoming.id)?.routeComplete === true,
+      routeComplete:
+        routeComplete ||
+        receipts.get(incoming.id)?.routeComplete === true,
     })
-    // Publish metadata even if the separate receipt write fails. The native
-    // row remains retryable, and a later ordinary save keeps this entry.
+
+    // Publish metadata even if the separate receipt write fails.
+    // The native row remains retryable.
     let receiptError: unknown
-    try { writeNativeReceipts(context.userId, receipts) } catch (error) { receiptError = error }
-    // No await between the final guards, durable writes, and publication.
+
+    try {
+      writeNativeReceipts(context.userId, receipts)
+    } catch (error) {
+      receiptError = error
+    }
+
+    // No await between final guards, durable writes,
+    // and publication.
     ++historyLoadId
     driveHistory = next
     cachedSnapshot = [...next]
     committed = merged
     emitDriveHistoryChange()
-    if (receiptError !== undefined) throw receiptError
+
+    if (receiptError !== undefined) {
+      throw receiptError
+    }
   })
+
   return committed
 }
 
 let driveHistory: DriveEntry[] = []
 let cachedSnapshot: DriveEntry[] = []
 
-function getHistoryStorageKey(userId: string | null): string | null {
+function getHistoryStorageKey(
+  userId: string | null
+): string | null {
   if (!userId) return null
   return `${DRIVE_HISTORY_STORAGE_KEY_PREFIX}:${userId}`
 }
@@ -312,7 +527,11 @@ function emitDriveHistoryChange(): void {
 function openDriveBlobDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (!isBrowser()) {
-      reject(new Error("IndexedDB is not available in this environment."))
+      reject(
+        new Error(
+          "IndexedDB is not available in this environment."
+        )
+      )
       return
     }
 
@@ -342,7 +561,11 @@ async function saveDriveBlobPayload(
   const db = await openDriveBlobDb()
 
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(DRIVE_BLOB_STORE, "readwrite")
+    const tx = db.transaction(
+      DRIVE_BLOB_STORE,
+      "readwrite"
+    )
+
     tx.objectStore(DRIVE_BLOB_STORE).put(payload, blobKey)
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
@@ -359,23 +582,40 @@ async function loadDriveBlobPayload(
 
   const db = await openDriveBlobDb()
 
-  return new Promise<DriveBlobPayload | undefined>((resolve, reject) => {
-    const tx = db.transaction(DRIVE_BLOB_STORE, "readonly")
-    const request = tx.objectStore(DRIVE_BLOB_STORE).get(blobKey)
+  return new Promise<DriveBlobPayload | undefined>(
+    (resolve, reject) => {
+      const tx = db.transaction(
+        DRIVE_BLOB_STORE,
+        "readonly"
+      )
 
-    request.onsuccess = () => resolve(request.result as DriveBlobPayload)
-    request.onerror = () => reject(request.error)
-  })
+      const request = tx
+        .objectStore(DRIVE_BLOB_STORE)
+        .get(blobKey)
+
+      request.onsuccess = () =>
+        resolve(request.result as DriveBlobPayload)
+
+      request.onerror = () => reject(request.error)
+    }
+  )
 }
 
-async function deleteDriveBlobPayload(id: string, userId: string | null): Promise<void> {
+async function deleteDriveBlobPayload(
+  id: string,
+  userId: string | null
+): Promise<void> {
   const blobKey = getBlobPayloadKey(userId, id)
   if (!blobKey) return
 
   const db = await openDriveBlobDb()
 
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(DRIVE_BLOB_STORE, "readwrite")
+    const tx = db.transaction(
+      DRIVE_BLOB_STORE,
+      "readwrite"
+    )
+
     tx.objectStore(DRIVE_BLOB_STORE).delete(blobKey)
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
@@ -383,14 +623,20 @@ async function deleteDriveBlobPayload(id: string, userId: string | null): Promis
   })
 }
 
-async function deleteAllDriveBlobPayloadsForUser(userId: string): Promise<void> {
+async function deleteAllDriveBlobPayloadsForUser(
+  userId: string
+): Promise<void> {
   if (!isBrowser()) return
 
   const db = await openDriveBlobDb()
   const prefix = `${userId}:`
 
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(DRIVE_BLOB_STORE, "readwrite")
+    const tx = db.transaction(
+      DRIVE_BLOB_STORE,
+      "readwrite"
+    )
+
     const store = tx.objectStore(DRIVE_BLOB_STORE)
     const request = store.openCursor()
 
@@ -415,39 +661,60 @@ async function deleteAllDriveBlobPayloadsForUser(userId: string): Promise<void> 
   })
 }
 
-function normalizeRouteCoords(value: unknown): RouteCoord[] | undefined {
+function normalizeRouteCoords(
+  value: unknown
+): RouteCoord[] | undefined {
   if (!Array.isArray(value)) return undefined
+
   const coords: RouteCoord[] = []
   let invalidPointSkipped = false
+
   for (const valuePoint of value) {
     const point = valuePoint as Partial<RouteCoord> | null
+
     if (
-      !point || typeof point !== "object" ||
-      typeof point.lat !== "number" || typeof point.lng !== "number" ||
-      !Number.isFinite(point.lat) || !Number.isFinite(point.lng) ||
-      point.lat < -90 || point.lat > 90 || point.lng < -180 || point.lng > 180
+      !point ||
+      typeof point !== "object" ||
+      typeof point.lat !== "number" ||
+      typeof point.lng !== "number" ||
+      !Number.isFinite(point.lat) ||
+      !Number.isFinite(point.lng) ||
+      point.lat < -90 ||
+      point.lat > 90 ||
+      point.lng < -180 ||
+      point.lng > 180
     ) {
       invalidPointSkipped = true
       continue
     }
+
     coords.push({
       lat: point.lat,
       lng: point.lng,
-      ...(typeof point.timestampMs === "number" && Number.isFinite(point.timestampMs)
-        ? { timestampMs: point.timestampMs } : {}),
+      ...(typeof point.timestampMs === "number" &&
+      Number.isFinite(point.timestampMs)
+        ? { timestampMs: point.timestampMs }
+        : {}),
       ...(point.breakBefore === true || invalidPointSkipped
-        ? { breakBefore: true } : {}),
+        ? { breakBefore: true }
+        : {}),
     })
+
     invalidPointSkipped = false
   }
+
   return coords.length > 0 ? coords : undefined
 }
 
 function normalizeOptionalMs(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null
+  return typeof value === "number" && Number.isFinite(value)
+    ? value
+    : null
 }
 
-function normalizeDriveEntry(value: unknown): DriveEntry | null {
+function normalizeDriveEntry(
+  value: unknown
+): DriveEntry | null {
   if (!value || typeof value !== "object") return null
 
   const raw = value as Partial<DriveEntry>
@@ -490,7 +757,9 @@ function normalizeDriveEntry(value: unknown): DriveEntry | null {
       : undefined
 
   const bucketSum =
-    dayDurationHours + nightDurationHours + unverifiedDurationHours
+    dayDurationHours +
+    nightDurationHours +
+    unverifiedDurationHours
 
   if (bucketSum > totalDurationHours && bucketSum > 0) {
     const scale = totalDurationHours / bucketSum
@@ -531,7 +800,9 @@ function normalizeDriveEntry(value: unknown): DriveEntry | null {
       : undefined
 
   const needsReview =
-    typeof raw.needsReview === "boolean" ? raw.needsReview : false
+    typeof raw.needsReview === "boolean"
+      ? raw.needsReview
+      : false
 
   const startLatitude =
     typeof raw.startLatitude === "number" &&
@@ -545,10 +816,18 @@ function normalizeDriveEntry(value: unknown): DriveEntry | null {
       ? raw.startLongitude
       : null
 
-  const dayRangeStartMs = normalizeOptionalMs(raw.dayRangeStartMs)
-  const dayRangeEndMs = normalizeOptionalMs(raw.dayRangeEndMs)
-  const nightRangeStartMs = normalizeOptionalMs(raw.nightRangeStartMs)
-  const nightRangeEndMs = normalizeOptionalMs(raw.nightRangeEndMs)
+  const dayRangeStartMs = normalizeOptionalMs(
+    raw.dayRangeStartMs
+  )
+  const dayRangeEndMs = normalizeOptionalMs(
+    raw.dayRangeEndMs
+  )
+  const nightRangeStartMs = normalizeOptionalMs(
+    raw.nightRangeStartMs
+  )
+  const nightRangeEndMs = normalizeOptionalMs(
+    raw.nightRangeEndMs
+  )
 
   const locationEstimated =
     typeof raw.locationEstimated === "boolean"
@@ -584,17 +863,23 @@ function normalizeDriveEntry(value: unknown): DriveEntry | null {
     startLatitude,
     startLongitude,
 
-    weather: typeof raw.weather === "string" ? raw.weather : null,
-    notes: typeof raw.notes === "string" ? raw.notes : undefined,
+    weather:
+      typeof raw.weather === "string" ? raw.weather : null,
+    notes:
+      typeof raw.notes === "string" ? raw.notes : undefined,
 
     teenPhoto:
-      typeof raw.teenPhoto === "string" ? raw.teenPhoto : undefined,
+      typeof raw.teenPhoto === "string"
+        ? raw.teenPhoto
+        : undefined,
 
     routeCoords: normalizeRouteCoords(raw.routeCoords),
   }
 }
 
-function toPersistedDriveEntry(entry: DriveEntry): PersistedDriveEntry {
+function toPersistedDriveEntry(
+  entry: DriveEntry
+): PersistedDriveEntry {
   return {
     id: entry.id,
     startTime: entry.startTime,
@@ -605,7 +890,8 @@ function toPersistedDriveEntry(entry: DriveEntry): PersistedDriveEntry {
     nightDurationHours: entry.nightDurationHours,
     unverifiedDurationHours: entry.unverifiedDurationHours,
 
-    verifiedNightDurationHours: entry.verifiedNightDurationHours,
+    verifiedNightDurationHours:
+      entry.verifiedNightDurationHours,
     nightCalcMode: entry.nightCalcMode,
     isVerifiedDay: entry.isVerifiedDay,
     needsReview: entry.needsReview,
@@ -627,8 +913,15 @@ function toPersistedDriveEntry(entry: DriveEntry): PersistedDriveEntry {
     weather: entry.weather,
     notes: entry.notes,
 
-    hasTeenPhoto: !!entry.teenPhoto || (entry as Partial<PersistedDriveEntry>).hasTeenPhoto === true,
-    hasRouteCoords: !!entry.routeCoords?.length || (entry as Partial<PersistedDriveEntry>).hasRouteCoords === true,
+    hasTeenPhoto:
+      !!entry.teenPhoto ||
+      (entry as Partial<PersistedDriveEntry>)
+        .hasTeenPhoto === true,
+
+    hasRouteCoords:
+      !!entry.routeCoords?.length ||
+      (entry as Partial<PersistedDriveEntry>)
+        .hasRouteCoords === true,
   }
 }
 
@@ -643,14 +936,20 @@ async function hydrateBlobFields(
       }
 
       try {
-        const payload = await loadDriveBlobPayload(entry.id, userId)
+        const payload = await loadDriveBlobPayload(
+          entry.id,
+          userId
+        )
+
         return {
           ...entry,
           teenPhoto: payload?.teenPhoto,
-          routeCoords: normalizeRouteCoords(payload?.routeCoords),
+          routeCoords: normalizeRouteCoords(
+            payload?.routeCoords
+          ),
         }
       } catch {
-        // Route/photo read failures must not remove durable drive totals.
+        // Blob read failures must not remove durable totals.
         return entry as DriveEntry
       }
     })
@@ -661,98 +960,213 @@ async function loadHistoryFromStorage(): Promise<void> {
   const userId = activeUserId
   const generation = historyGeneration
   const requestId = ++historyLoadId
-  const stillCurrent = () => activeUserId === userId &&
-    historyGeneration === generation && historyLoadId === requestId
-  const commit = (entries: DriveEntry[], usable = true) => {
+
+  const stillCurrent = () =>
+    activeUserId === userId &&
+    historyGeneration === generation &&
+    historyLoadId === requestId
+
+  const commit = (
+    entries: DriveEntry[],
+    usable = true
+  ) => {
     if (!stillCurrent()) return
+
     historyReady = usable
     driveHistory = entries
     cachedSnapshot = [...entries]
   }
+
   if (!isBrowser() || !userId) {
     commit([], false)
     return
   }
+
   const key = getHistoryStorageKey(userId)
   if (!key) return
+
   try {
     const raw = localStorage.getItem(key)
     const receipts = readNativeReceipts(userId)
-    if (!raw) { commit([]); return }
+
+    if (!raw) {
+      commit([])
+      return
+    }
+
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) { commit([], false); return }
+
+    if (!Array.isArray(parsed)) {
+      commit([], false)
+      return
+    }
+
     const lightweight: PersistedDriveEntry[] = []
     let usable = true
+
     for (const value of parsed) {
       const normalized = normalizeDriveEntry(value)
-      if (!normalized) { usable = false; continue }
-      if (receipts.get(normalized.id)?.status === "deleted") continue
+
+      if (!normalized) {
+        usable = false
+        continue
+      }
+
+      if (
+        receipts.get(normalized.id)?.status === "deleted"
+      ) {
+        continue
+      }
+
       const entry = toPersistedDriveEntry(normalized)
       const stored = value as Partial<PersistedDriveEntry>
-      // Blob-presence flags must survive metadata normalization.
-      entry.hasTeenPhoto = entry.hasTeenPhoto || stored.hasTeenPhoto === true
-      entry.hasRouteCoords = entry.hasRouteCoords || stored.hasRouteCoords === true
+
+      // Blob-presence flags survive metadata normalization.
+      entry.hasTeenPhoto =
+        entry.hasTeenPhoto || stored.hasTeenPhoto === true
+
+      entry.hasRouteCoords =
+        entry.hasRouteCoords ||
+        stored.hasRouteCoords === true
+
       lightweight.push(entry)
     }
-    const hydrated = await hydrateBlobFields(lightweight, userId)
+
+    const hydrated = await hydrateBlobFields(
+      lightweight,
+      userId
+    )
+
     commit(hydrated, usable)
   } catch {
     commit([], false)
   }
 }
 
-async function saveHistoryToStorage(changedEntry?: DriveEntry): Promise<void> {
+async function saveHistoryToStorage(
+  changedEntry?: DriveEntry
+): Promise<void> {
   const userId = activeUserId
   const generation = historyGeneration
   const snapshot = driveHistory.map(toPersistedDriveEntry)
+
   if (!isBrowser() || !userId) return
+
   const key = getHistoryStorageKey(userId)
   if (!key) return
+
   const epoch = storageEpoch(userId)
-  const payload = changedEntry ? {
-    teenPhoto: changedEntry.teenPhoto,
-    routeCoords: changedEntry.routeCoords?.map((coord) => ({ ...coord })),
-  } : null
+
+  const payload = changedEntry
+    ? {
+        teenPhoto: changedEntry.teenPhoto,
+        routeCoords: changedEntry.routeCoords?.map(
+          (coord) => ({ ...coord })
+        ),
+      }
+    : null
+
   await queueStorageWrite(async () => {
     if (storageEpoch(userId) !== epoch) return
+
     try {
       if (changedEntry && payload) {
-        const latest = activeUserId === userId && historyGeneration === generation
-          ? driveHistory.find(entry => entry.id === changedEntry.id) : changedEntry
-        // A native import may have enriched this entry while this edit waited.
+        const latest =
+          activeUserId === userId &&
+          historyGeneration === generation
+            ? driveHistory.find(
+                (entry) => entry.id === changedEntry.id
+              )
+            : changedEntry
+
+        // Native imports may enrich an entry while this
+        // save waits in the queue.
         if (latest) {
-          const stored = await loadDriveBlobPayload(changedEntry.id, userId)
-          await saveDriveBlobPayload(changedEntry.id, {
-            teenPhoto: latest.teenPhoto ?? stored?.teenPhoto ?? payload.teenPhoto,
-            routeCoords: latest.routeCoords ?? stored?.routeCoords ?? payload.routeCoords,
-          }, userId)
+          const stored = await loadDriveBlobPayload(
+            changedEntry.id,
+            userId
+          )
+
+          await saveDriveBlobPayload(
+            changedEntry.id,
+            {
+              teenPhoto:
+                latest.teenPhoto ??
+                stored?.teenPhoto ??
+                payload.teenPhoto,
+              routeCoords:
+                latest.routeCoords ??
+                stored?.routeCoords ??
+                payload.routeCoords,
+            },
+            userId
+          )
         }
       }
+
       if (storageEpoch(userId) !== epoch) return
-      let latest = activeUserId === userId && historyGeneration === generation
-        ? driveHistory.map(toPersistedDriveEntry) : snapshot
-      if (activeUserId !== userId || historyGeneration !== generation) {
-        // A completed import may have added a row after this save was queued.
-        // Keep it when finishing a former account's pending edit.
+
+      let latest =
+        activeUserId === userId &&
+        historyGeneration === generation
+          ? driveHistory.map(toPersistedDriveEntry)
+          : snapshot
+
+      if (
+        activeUserId !== userId ||
+        historyGeneration !== generation
+      ) {
+        // Preserve rows imported after a former account's
+        // save was queued.
         const raw = localStorage.getItem(key)
         const saved: unknown = raw ? JSON.parse(raw) : []
-        if (!Array.isArray(saved)) throw new Error("Stored history is invalid.")
-        const ids = new Set(latest.map(entry => entry.id))
+
+        if (!Array.isArray(saved)) {
+          throw new Error("Stored history is invalid.")
+        }
+
+        const ids = new Set(
+          latest.map((entry) => entry.id)
+        )
+
         for (const value of saved) {
           const normalized = normalizeDriveEntry(value)
-          if (!normalized) throw new Error("Stored history is invalid.")
-          if (!ids.has(normalized.id)) latest.push({ ...value, ...toPersistedDriveEntry({ ...value, ...normalized }) })
+
+          if (!normalized) {
+            throw new Error("Stored history is invalid.")
+          }
+
+          if (!ids.has(normalized.id)) {
+            latest.push({
+              ...value,
+              ...toPersistedDriveEntry({
+                ...value,
+                ...normalized,
+              }),
+            })
+          }
         }
+
         const receipts = readNativeReceipts(userId)
-        latest = latest.filter(entry => receipts.get(entry.id)?.status !== "deleted")
+
+        latest = latest.filter(
+          (entry) =>
+            receipts.get(entry.id)?.status !== "deleted"
+        )
       }
+
       localStorage.setItem(key, JSON.stringify(latest))
-      if (activeUserId === userId && historyGeneration === generation) {
+
+      if (
+        activeUserId === userId &&
+        historyGeneration === generation
+      ) {
         cachedSnapshot = [...driveHistory]
         emitDriveHistoryChange()
       }
     } catch {
-      // In-memory totals remain available if persistence needs a retry.
+      // In-memory totals remain available if persistence
+      // needs a retry.
     }
   })
 }
@@ -762,6 +1176,7 @@ export async function setActiveDriveUser(
 ): Promise<void> {
   ++historyGeneration
   historyReady = false
+
   const generation = historyGeneration
   activeUserId = userId
   driveHistory = []
@@ -775,11 +1190,14 @@ export async function setActiveDriveUser(
     return
   }
 
-  // Do not migrate old global `njdrive50_history` data into a user account.
-  // Legacy global history is ambiguous on shared devices and could belong
-  // to a different person who previously used the app.
+  // Do not migrate ambiguous legacy global history into
+  // a user account on a shared device.
   await loadHistoryFromStorage()
-  if (activeUserId === userId && historyGeneration === generation) {
+
+  if (
+    activeUserId === userId &&
+    historyGeneration === generation
+  ) {
     emitDriveHistoryChange()
   }
 }
@@ -797,13 +1215,18 @@ export function getActiveDriveUser(): string | null {
   return activeUserId
 }
 
-export function addDriveToHistory(entry: DriveEntry): void {
+export function addDriveToHistory(
+  entry: DriveEntry
+): void {
   if (!activeUserId) return
 
   const normalized = normalizeDriveEntry(entry)
   if (!normalized) return
 
-  const existingIds = new Set(driveHistory.map((drive) => drive.id))
+  const existingIds = new Set(
+    driveHistory.map((drive) => drive.id)
+  )
+
   if (existingIds.has(normalized.id)) return
 
   driveHistory = [...driveHistory, normalized]
@@ -819,23 +1242,89 @@ export function getDriveHistory(): DriveEntry[] {
   return cachedSnapshot
 }
 
-export function updateDriveInHistory(updated: DriveEntry): void {
-  if (!activeUserId) return
+export async function updateDriveInHistory(
+  updated: DriveEntry
+): Promise<DriveEntry> {
+  const userId = activeUserId
+  const generation = historyGeneration
 
-  const normalized = normalizeDriveEntry(updated)
-  if (!normalized) return
+  if (!isBrowser() || !userId || !historyReady) {
+    throw new Error("Account history is not ready.")
+  }
 
-  driveHistory = driveHistory.map((entry) =>
-    entry.id === normalized.id ? normalized : entry
-  )
+  const epoch = storageEpoch(userId)
 
-  cachedSnapshot = [...driveHistory]
-  emitDriveHistoryChange()
+  return queueStorageWrite(async () => {
+    if (
+      activeUserId !== userId ||
+      historyGeneration !== generation ||
+      storageEpoch(userId) !== epoch ||
+      !historyReady
+    ) {
+      throw new Error(
+        "Account history changed before saving."
+      )
+    }
 
-  void saveHistoryToStorage(normalized)
+    const existing = driveHistory.find(
+      (entry) => entry.id === updated.id
+    )
+
+    if (!existing) {
+      throw new Error(
+        "This drive entry no longer exists."
+      )
+    }
+
+    const normalized = normalizeDriveEntry({
+      ...existing,
+      ...updated,
+      teenPhoto: existing.teenPhoto,
+      routeCoords: existing.routeCoords,
+    })
+
+    if (!normalized) {
+      throw new Error(
+        "The edited drive entry is invalid."
+      )
+    }
+
+    const saved: DriveEntry = {
+      ...existing,
+      ...normalized,
+    }
+
+    const next = driveHistory.map((entry) =>
+      entry.id === saved.id ? saved : entry
+    )
+
+    const key = getHistoryStorageKey(userId)
+
+    if (!key) {
+      throw new Error(
+        "An account history key is required."
+      )
+    }
+
+    // Persist metadata before publishing the edit.
+    // Existing route and photo blobs remain untouched.
+    localStorage.setItem(
+      key,
+      JSON.stringify(next.map(toPersistedDriveEntry))
+    )
+
+    ++historyLoadId
+    driveHistory = next
+    cachedSnapshot = [...next]
+    emitDriveHistoryChange()
+
+    return saved
+  })
 }
 
-export function replaceDriveHistory(next: DriveEntry[]): void {
+export function replaceDriveHistory(
+  next: DriveEntry[]
+): void {
   if (!activeUserId) {
     driveHistory = []
     cachedSnapshot = []
@@ -845,28 +1334,60 @@ export function replaceDriveHistory(next: DriveEntry[]): void {
 
   const normalizedNext = next
     .map(normalizeDriveEntry)
-    .filter((entry): entry is DriveEntry => entry !== null)
-    .sort((a, b) => a.startTime.localeCompare(b.startTime))
-  const keptIds = new Set(normalizedNext.map(entry => entry.id))
+    .filter(
+      (entry): entry is DriveEntry => entry !== null
+    )
+    .sort((a, b) =>
+      a.startTime.localeCompare(b.startTime)
+    )
+
+  const keptIds = new Set(
+    normalizedNext.map((entry) => entry.id)
+  )
+
   try {
-    recordDeletedNativeIds(activeUserId, driveHistory.filter(entry => !keptIds.has(entry.id)).map(entry => entry.id))
+    recordDeletedNativeIds(
+      activeUserId,
+      driveHistory
+        .filter((entry) => !keptIds.has(entry.id))
+        .map((entry) => entry.id)
+    )
   } catch (error) {
-    console.error("History replacement could not record deletions safely.", error)
+    console.error(
+      "History replacement could not record deletions safely.",
+      error
+    )
     return
   }
-  driveHistory = normalizedNext
 
+  driveHistory = normalizedNext
   cachedSnapshot = [...driveHistory]
   emitDriveHistoryChange()
 
   void saveHistoryToStorage()
 }
 
-/** Awaited account cleanup. Invalidates old writes without touching another account. */
-export async function deleteDriveHistoryForUser(userId: string): Promise<void> {
-  if (!userId.trim()) throw new Error("A user ID is required for history cleanup.")
-  if (!isBrowser()) throw new Error("Local history storage is unavailable.")
+/**
+ * Awaited account cleanup. Invalidates old writes
+ * without touching another account.
+ */
+export async function deleteDriveHistoryForUser(
+  userId: string
+): Promise<void> {
+  if (!userId.trim()) {
+    throw new Error(
+      "A user ID is required for history cleanup."
+    )
+  }
+
+  if (!isBrowser()) {
+    throw new Error(
+      "Local history storage is unavailable."
+    )
+  }
+
   storageEpochs.set(userId, storageEpoch(userId) + 1)
+
   if (activeUserId === userId) {
     ++historyGeneration
     ++historyLoadId
@@ -875,35 +1396,69 @@ export async function deleteDriveHistoryForUser(userId: string): Promise<void> {
     cachedSnapshot = []
     emitDriveHistoryChange()
   }
+
   const key = getHistoryStorageKey(userId)
-  if (!key) throw new Error("An account history key is required.")
+
+  if (!key) {
+    throw new Error(
+      "An account history key is required."
+    )
+  }
+
   const cleanupGeneration = historyGeneration
+
   await queueStorageWrite(async () => {
     localStorage.removeItem(key)
     await deleteAllDriveBlobPayloadsForUser(userId)
     localStorage.removeItem(receiptKey(userId))
   })
-  if (activeUserId === userId && historyGeneration === cleanupGeneration) historyReady = true
+
+  if (
+    activeUserId === userId &&
+    historyGeneration === cleanupGeneration
+  ) {
+    historyReady = true
+  }
 }
 
 export function clearDriveHistory(options?: {
   removePersistedData?: boolean
 }): void {
   const userId = activeUserId
+
   try {
-    if (userId && isBrowser()) recordDeletedNativeIds(userId, driveHistory.map(entry => entry.id))
+    if (userId && isBrowser()) {
+      recordDeletedNativeIds(
+        userId,
+        driveHistory.map((entry) => entry.id)
+      )
+    }
   } catch (error) {
-    console.error("History deletion could not be recorded safely.", error)
+    console.error(
+      "History deletion could not be recorded safely.",
+      error
+    )
     return
   }
+
   ++historyGeneration
-  if (userId) storageEpochs.set(userId, storageEpoch(userId) + 1)
+
+  if (userId) {
+    storageEpochs.set(
+      userId,
+      storageEpoch(userId) + 1
+    )
+  }
 
   driveHistory = []
   cachedSnapshot = []
   emitDriveHistoryChange()
 
-  if (!options?.removePersistedData || !userId || !isBrowser()) {
+  if (
+    !options?.removePersistedData ||
+    !userId ||
+    !isBrowser()
+  ) {
     void saveHistoryToStorage()
     return
   }
@@ -914,32 +1469,46 @@ export function clearDriveHistory(options?: {
     try {
       localStorage.removeItem(key)
     } catch {
-      // Keep in-memory state cleared even if storage removal fails.
+      // Keep in-memory state cleared even if removal fails.
     }
   }
 
-  void queueStorageWrite(() => deleteAllDriveBlobPayloadsForUser(userId))
+  void queueStorageWrite(() =>
+    deleteAllDriveBlobPayloadsForUser(userId)
+  )
 }
 
 export function deleteDriveEntry(id: string): void {
   const userId = activeUserId
   if (!userId) return
+
   try {
     recordDeletedNativeIds(userId, [id])
   } catch (error) {
-    console.error("Drive deletion could not be recorded safely.", error)
+    console.error(
+      "Drive deletion could not be recorded safely.",
+      error
+    )
     return
   }
 
-  driveHistory = driveHistory.filter((entry) => entry.id !== id)
+  driveHistory = driveHistory.filter(
+    (entry) => entry.id !== id
+  )
+
   cachedSnapshot = [...driveHistory]
   emitDriveHistoryChange()
 
-  void queueStorageWrite(() => deleteDriveBlobPayload(id, userId))
+  void queueStorageWrite(() =>
+    deleteDriveBlobPayload(id, userId)
+  )
+
   void saveHistoryToStorage()
 }
 
-function subscribeHistory(listener: () => void): () => void {
+function subscribeHistory(
+  listener: () => void
+): () => void {
   if (typeof window === "undefined") {
     return () => {}
   }
@@ -949,17 +1518,30 @@ function subscribeHistory(listener: () => void): () => void {
   const onStorageEvent = (event: StorageEvent) => {
     const activeKey = getHistoryStorageKey(activeUserId)
 
-    if (event.key && activeKey && event.key === activeKey) {
+    if (
+      event.key &&
+      activeKey &&
+      event.key === activeKey
+    ) {
       void loadHistoryFromStorage().then(listener)
     }
   }
 
-  window.addEventListener(DRIVE_HISTORY_EVENT, onCustomEvent)
+  window.addEventListener(
+    DRIVE_HISTORY_EVENT,
+    onCustomEvent
+  )
   window.addEventListener("storage", onStorageEvent)
 
   return () => {
-    window.removeEventListener(DRIVE_HISTORY_EVENT, onCustomEvent)
-    window.removeEventListener("storage", onStorageEvent)
+    window.removeEventListener(
+      DRIVE_HISTORY_EVENT,
+      onCustomEvent
+    )
+    window.removeEventListener(
+      "storage",
+      onStorageEvent
+    )
   }
 }
 

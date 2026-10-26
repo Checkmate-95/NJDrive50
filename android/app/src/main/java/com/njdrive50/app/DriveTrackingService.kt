@@ -182,6 +182,7 @@ class DriveTrackingService : Service() {
     private val gpsHealth = DriveGpsHealth()
 
     private var distanceTracker = DriveDistanceTracker()
+    private var lightingPoint: DrivePointEntity? = null
     private var storedPointCount = 0
     private var lastStoredPointAtMs: Long? = null
     private var progressNeedsReload = false
@@ -1227,6 +1228,7 @@ class DriveTrackingService : Service() {
         gpsHealth.clear()
 
         distanceTracker = DriveDistanceTracker()
+        lightingPoint = null
         storedPointCount = 0
         lastStoredPointAtMs = null
         progressNeedsReload = true
@@ -1249,12 +1251,17 @@ class DriveTrackingService : Service() {
         lastProgressRebuildAttemptElapsedMs = nowElapsedMs
         try {
             val rebuilt = withContext(Dispatchers.IO) {
-                DriveDistanceTracker.replayForDrive(driveId, dao.getPointsForDrive(driveId))
+                val points = dao.getPointsForDrive(driveId)
+                DriveDistanceTracker.replayForDrive(driveId, points) to points.firstOrNull {
+                    it.latitude.isFinite() && it.longitude.isFinite() &&
+                        it.latitude in -90.0..90.0 && it.longitude in -180.0..180.0
+                }
             }
-            distanceTracker = rebuilt.tracker
-            storedPointCount = rebuilt.pointCount
-            lastStoredPointAtMs = rebuilt.lastPointAtMs
-            progressNeedsReload = !rebuilt.complete
+            distanceTracker = rebuilt.first.tracker
+            lightingPoint = rebuilt.second
+            storedPointCount = rebuilt.first.pointCount
+            lastStoredPointAtMs = rebuilt.first.lastPointAtMs
+            progressNeedsReload = !rebuilt.first.complete
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -1307,6 +1314,13 @@ class DriveTrackingService : Service() {
 
             updateNotification()
             return
+        }
+
+        // Use the same first valid stored coordinate as the saved classifier.
+        if (point.latitude.isFinite() && point.longitude.isFinite() &&
+            point.latitude in -90.0..90.0 && point.longitude in -180.0..180.0 &&
+            (lightingPoint == null || point.timestampMs < lightingPoint!!.timestampMs)) {
+            lightingPoint = point
         }
 
         // Count and measure only successfully persisted points.
@@ -1541,10 +1555,15 @@ class DriveTrackingService : Service() {
         return completed(driveId, DriveCommandBridge.State.ACTIVE)
     }
 
-    private suspend fun finalizeSession(driveId: String) {
+    private suspend fun finalizeSession(
+    driveId: String,
+    requestedEndMs: Long? = null
+    ) {
         unfinishedSessionCount = null
         val bound = activeDriveId == driveId
-        val stoppedAtMs = if (bound) runtimeNowMs() else null
+        val stoppedAtMs = if (bound) {
+         requestedEndMs ?: runtimeNowMs()
+        } else null
         val measuredMs = if (
             bound && runtimeState != null && lastErrorCode != LiveErrorCodes.CLOCK_CHANGED
         ) activeDurationMs() else null
@@ -1626,6 +1645,7 @@ class DriveTrackingService : Service() {
             else -> readUnfinishedSessions().map { it.driveId }
         }
 
+        val stoppedAtMs = runtimeNowMs()
         freezeActiveClock()
         isStopping = true
         updateNotification()
@@ -1636,7 +1656,7 @@ class DriveTrackingService : Service() {
         stopLiveTickLoop()
 
         for (driveId in targets) {
-            finalizeSession(driveId)
+        finalizeSession(driveId, requestedEndMs = stoppedAtMs)
         }
 
         val remaining = readUnfinishedSessions()
@@ -2118,6 +2138,15 @@ class DriveTrackingService : Service() {
                 errorCode = lastErrorCode ?: if (progressWarning != null) {
                     LiveErrorCodes.LIVE_REFRESH_FAILED
                 } else gpsWarning?.let { LiveErrorCodes.NO_LOCATION_UPDATES },
+                // Private inputs for a read-only live lighting projection.
+                // They are never serialized by the JavaScript whitelist.
+                lightingRuntime = runtimeState?.takeIf {
+                    it.driveId == activeDriveId && !recoveryBlocked && !multipleSessionsHeld &&
+                        lastErrorCode != LiveErrorCodes.CLOCK_CHANGED
+                },
+                lightingLatitude = lightingPoint?.latitude,
+                lightingLongitude = lightingPoint?.longitude,
+                lightingMeasuredAtWallMs = if (hasBoundDrive) runtimeNowMs() else null,
                 lastError = lastError ?: progressWarning ?: gpsWarning
             ),
             nowElapsedMs = nowElapsedMs
@@ -2147,6 +2176,7 @@ class DriveTrackingService : Service() {
         gpsHealth.clear()
 
         distanceTracker = DriveDistanceTracker()
+        lightingPoint = null
         storedPointCount = 0
         lastStoredPointAtMs = null
         progressNeedsReload = false
@@ -2493,7 +2523,7 @@ class DriveTrackingService : Service() {
         }
 
         val progress = if (hasBoundDrive) {
-            "$clockText Ã‚Â· $mileageText"
+            "$clockText\nDistance: $mileageText"
         } else {
             null
         }
@@ -2508,7 +2538,7 @@ class DriveTrackingService : Service() {
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("NJDrive50 drive recording")
+            .setContentTitle("NJDRIVE50")
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_stat_drive)
             .setContentIntent(openPendingIntent)
@@ -2531,7 +2561,6 @@ class DriveTrackingService : Service() {
         }
 
         if (progress != null) {
-            builder.setSubText(progress)
             builder.setStyle(
                 NotificationCompat.BigTextStyle().bigText("$text\n$progress")
             )

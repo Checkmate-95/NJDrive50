@@ -1,137 +1,65 @@
-// src/screens/ExportLog.tsx
-import {
-  useMemo,
-  useCallback,
-  useEffect,
-  useState,
-  type Dispatch,
-  type SetStateAction,
-} from "react"
+import { useMemo, useCallback, useEffect, useRef, useState } from "react"
+import type { Dispatch, SetStateAction } from "react"
 import type { Screen } from "../App"
 import { useDriveHistory, isDriveVerified } from "../state/driveStore"
-import jsPDF from "jspdf"
-import autoTable from "jspdf-autotable"
 import { useNav } from "../state/navStore"
-
 import { Filesystem, Directory } from "@capacitor/filesystem"
 import { Share } from "@capacitor/share"
 import { Capacitor } from "@capacitor/core"
+import {
+  buildExportRows, getExportTotals, buildExportCsv,
+  formatHoursValue, formatHoursLabel, makeExportFilename,
+} from "../utils/driveExport"
+import type { ExportVerification } from "../utils/driveExport"
 
-type ExportLogProps = {
-  setScreen: Dispatch<SetStateAction<Screen>>
-}
+type ExportLogProps = { setScreen: Dispatch<SetStateAction<Screen>> }
+type ExportKind = "pdf" | "csv"
+type StatusState = { type: "success" | "error" | "loading"; title: string; message: string } | null
 
-type StatusState =
-  | {
-      type: "success" | "error" | "loading"
-      title: string
-      message: string
-    }
-  | null
-
-const safeNumber = (value: unknown): number => {
-  const num = Number(value)
-  return Number.isFinite(num) ? num : 0
-}
-
-const formatHoursValue = (hours: number) => safeNumber(hours).toFixed(2)
-const formatHoursLabel = (hours: number) => `${formatHoursValue(hours)} hrs`
-
-const formatDateTime = (value: unknown): string => {
-  const date = new Date(String(value))
-  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString()
-}
-
-const getLightingLabel = (dayHours: number, nightHours: number): string => {
-  if (nightHours > 0 && dayHours > 0) return "Mixed"
-  if (nightHours > 0) return "Night"
-  if (dayHours > 0) return "Day"
-  return "—"
-}
-
-const csvEscape = (value: unknown): string => {
-  const text = String(value ?? "")
-  return `"${text.replace(/"/g, '""')}"`
-}
-
-const downloadTextFile = (
-  text: string,
-  filename: string,
-  mimeType: string
-) => {
-  const blob = new Blob([text], { type: mimeType })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement("a")
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-
-  window.setTimeout(() => {
-    URL.revokeObjectURL(url)
-  }, 1000)
-}
-
-const bytesToBase64 = (bytes: Uint8Array) => {
+const bytesToBase64 = (bytes: Uint8Array): string => {
   let binary = ""
-  const chunkSize = 0x8000
-
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize)
-    binary += String.fromCharCode(...chunk)
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
   }
-
   return btoa(binary)
 }
 
-const toBase64Utf8 = (text: string) => {
-  return bytesToBase64(new TextEncoder().encode(text))
+const downloadTextFile = (text: string, filename: string): void => {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8;" }))
+  const anchor = document.createElement("a")
+  anchor.href = url
+  anchor.download = filename
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-const toBase64FromArrayBuffer = (buffer: ArrayBuffer) => {
-  return bytesToBase64(new Uint8Array(buffer))
+const statusStyle = (value: ExportVerification): string => {
+  if (value === "Verified") return "border-emerald-200 bg-emerald-50 text-emerald-700"
+  if (value === "Needs review") return "border-red-200 bg-red-50 text-red-700"
+  return "border-amber-200 bg-amber-50 text-amber-800"
 }
 
-function StatusBanner({
-  status,
-  onDismiss,
-}: {
-  status: NonNullable<StatusState>
-  onDismiss: () => void
-}) {
-  const isSuccess = status.type === "success"
-  const isError = status.type === "error"
-  const isLoading = status.type === "loading"
-
+function StatusBanner({ status, onDismiss }: { status: NonNullable<StatusState>; onDismiss: () => void }) {
+  const style = status.type === "success" ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+    : status.type === "error" ? "border-red-200 bg-red-50 text-red-800"
+    : "border-blue-200 bg-blue-50 text-blue-800"
   return (
-    <div
-      role={isError ? "alert" : "status"}
-      aria-live={isError ? "assertive" : "polite"}
-      className={`rounded-[24px] border px-5 py-4 shadow-sm ${
-        isSuccess
-          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-          : isError
-            ? "border-red-200 bg-red-50 text-red-800"
-            : "border-blue-200 bg-blue-50 text-blue-800"
-      }`}
-    >
+    <div role={status.type === "error" ? "alert" : "status"}
+      aria-live={status.type === "error" ? "assertive" : "polite"}
+      className={`rounded-[24px] border px-5 py-4 shadow-sm ${style}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="font-semibold">{status.title}</p>
           <p className="mt-1 text-sm">{status.message}</p>
         </div>
-
-        {!isLoading ? (
-          <button
-            type="button"
-            onClick={onDismiss}
-            aria-label="Dismiss status message"
-            className="min-h-[44px] shrink-0 rounded-lg border border-current/15 bg-white/70 px-3 py-2 text-xs font-semibold transition hover:bg-white"
-          >
+        {status.type !== "loading" && (
+          <button type="button" onClick={onDismiss} aria-label="Dismiss status message"
+            className="min-h-[44px] shrink-0 rounded-lg border border-current/15 bg-white/70 px-3 py-2 text-xs font-semibold">
             Dismiss
           </button>
-        ) : null}
+        )}
       </div>
     </div>
   )
@@ -140,446 +68,159 @@ function StatusBanner({
 export default function ExportLog({ setScreen: _setScreen }: ExportLogProps) {
   const { goBack } = useNav()
   const driveHistory = useDriveHistory()
-  const drives = useMemo(() => driveHistory ?? [], [driveHistory])
+  const rows = useMemo(() => buildExportRows(driveHistory ?? [], isDriveVerified), [driveHistory])
+  const totals = useMemo(() => getExportTotals(rows), [rows])
   const [status, setStatus] = useState<StatusState>(null)
-  const [isExporting, setIsExporting] = useState(false)
-  const [exportingKind, setExportingKind] = useState<"pdf" | "csv" | null>(null)
+  const [exportingKind, setExportingKind] = useState<ExportKind | null>(null)
+  const busyRef = useRef(false)
+  const mountedRef = useRef(true)
+  const hasDrives = rows.length > 0
+  const isExporting = exportingKind !== null
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   useEffect(() => {
     if (!status || status.type === "loading") return
-
-    const timeout = window.setTimeout(() => {
-      setStatus(null)
-    }, status.type === "error" ? 7000 : 4500)
-
+    const timeout = window.setTimeout(() => setStatus(null), status.type === "error" ? 9000 : 6000)
     return () => window.clearTimeout(timeout)
   }, [status])
 
-  const rows = useMemo(() => {
-    return drives.map((d) => {
-      const totalHours = safeNumber(d.totalDurationHours)
-      const dayHours = safeNumber(d.dayDurationHours)
-      const verifiedNight = safeNumber(d.verifiedNightDurationHours)
-      const estimatedNight = safeNumber(d.nightDurationHours)
-      const nightHours = verifiedNight > 0 ? verifiedNight : estimatedNight
-
-      const verified = isDriveVerified(d)
-
-      return {
-        id: d.id,
-        start: formatDateTime(d.startTime),
-        end: formatDateTime(d.endTime),
-        totalHours,
-        dayHours,
-        nightHours,
-        miles: safeNumber(d.miles),
-        lighting: getLightingLabel(dayHours, nightHours),
-        nightSource: verified ? "Verified" : "Estimated",
-      }
-    })
-  }, [drives])
-
-  const totals = useMemo(() => {
-    return rows.reduce(
-      (acc, row) => {
-        acc.totalHours += row.totalHours
-        acc.dayHours += row.dayHours
-        acc.nightHours += row.nightHours
-        acc.totalMiles += row.miles
-        return acc
-      },
-      { totalHours: 0, dayHours: 0, nightHours: 0, totalMiles: 0 }
-    )
-  }, [rows])
-
-  const hasDrives = rows.length > 0
-
-  const shareNativeFile = useCallback(
-    async ({
-      uri,
-      title,
-      text,
-      dialogTitle,
-    }: {
-      uri: string
-      title: string
-      text: string
-      dialogTitle: string
-    }) => {
-      const canShareResult = await Share.canShare()
-
-      if (!canShareResult.value) {
-        throw new Error("Native sharing is not available on this device.")
+  const exportFile = useCallback(async (kind: ExportKind) => {
+    if (!hasDrives || busyRef.current) return
+    busyRef.current = true
+    const label = kind.toUpperCase()
+    setExportingKind(kind)
+    setStatus({ type: "loading", title: `Generating ${label}...`, message: "Please wait while your drive log is prepared." })
+    try {
+      const generatedAt = new Date()
+      const filename = makeExportFilename(kind, generatedAt)
+      const isNative = Capacitor.isNativePlatform()
+      let base64: string
+      if (kind === "pdf") {
+        const { createDriveExportPdf } = await import("../utils/driveExportPdf")
+        const doc = await createDriveExportPdf(rows, totals, generatedAt)
+        if (!mountedRef.current) return
+        if (!isNative) {
+          doc.save(filename)
+          setStatus({ type: "success", title: "PDF download requested", message: "Check your browser's downloads for the drive log." })
+          return
+        }
+        base64 = bytesToBase64(new Uint8Array(doc.output("arraybuffer") as ArrayBuffer))
+      } else {
+        const csv = buildExportCsv(rows)
+        if (!isNative) {
+          downloadTextFile(csv, filename)
+          setStatus({ type: "success", title: "CSV download requested", message: "Check your browser's downloads for the drive log." })
+          return
+        }
+        base64 = bytesToBase64(new TextEncoder().encode(csv))
       }
 
+      const canShare = await Share.canShare()
+      if (!mountedRef.current) return
+      if (!canShare.value) throw new Error("Sharing is unavailable on this device.")
+      const result = await Filesystem.writeFile({ path: filename, data: base64, directory: Directory.Cache, recursive: true })
+      if (!mountedRef.current) return
+      if (!result.uri) throw new Error("No export file URI was returned.")
       await Share.share({
-        title,
-        text,
-        files: [uri],
-        dialogTitle,
+        title: `NJDrive50 Drive Log ${label}`,
+        text: `Your supervised driving log ${label} is ready.`,
+        files: [result.uri], dialogTitle: `Save or share ${label}`,
       })
-    },
-    []
-  )
-
-  const exportPDF = useCallback(async () => {
-    if (!hasDrives || isExporting) return
-
-    setIsExporting(true)
-    setExportingKind("pdf")
-    setStatus({
-      type: "loading",
-      title: "Generating PDF...",
-      message: "Please wait while your drive log is prepared.",
-    })
-
-    try {
-      const doc = new jsPDF({ orientation: "landscape" })
-
-      doc.setFontSize(18)
-      doc.text("NJDrive50 Drive Log", 14, 18)
-
-      doc.setFontSize(11)
-      doc.text("Supervised driving export", 14, 26)
-      doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 32)
-
-      doc.setFontSize(10)
-      doc.text(`Saved drives: ${rows.length}`, 14, 40)
-      doc.text(`Total hours: ${formatHoursValue(totals.totalHours)}`, 70, 40)
-      doc.text(`Day hours: ${formatHoursValue(totals.dayHours)}`, 128, 40)
-      doc.text(`Night hours: ${formatHoursValue(totals.nightHours)}`, 182, 40)
-      doc.text(`Total miles: ${totals.totalMiles.toFixed(1)}`, 242, 40)
-
-      autoTable(doc, {
-        startY: 48,
-        head: [
-          [
-            "Start Time",
-            "End Time",
-            "Total Hours",
-            "Day Hours",
-            "Night Hours",
-            "Night Source",
-            "Miles",
-            "Lighting",
-          ],
-        ],
-        body: rows.map((row) => [
-          row.start,
-          row.end,
-          formatHoursValue(row.totalHours),
-          formatHoursValue(row.dayHours),
-          formatHoursValue(row.nightHours),
-          row.nightSource,
-          row.miles.toFixed(1),
-          row.lighting,
-        ]),
-        styles: {
-          fontSize: 9,
-          cellPadding: 2.5,
-          overflow: "linebreak",
-        },
-        headStyles: {
-          fillColor: [8, 25, 74],
-          textColor: [255, 255, 255],
-        },
-        alternateRowStyles: {
-          fillColor: [247, 249, 252],
-        },
-        margin: { left: 14, right: 14 },
-      })
-
-      const fileName = `NJDrive50_Log_${new Date().toISOString().slice(0, 10)}.pdf`
-      const isNative = Capacitor.isNativePlatform()
-
-      if (!isNative) {
-        doc.save(fileName)
-        setStatus({
-          type: "success",
-          title: "PDF downloaded",
-          message: "Your drive log PDF has been saved.",
-        })
-        return
+      if (mountedRef.current) {
+        setStatus({ type: "success", title: `${label} prepared`, message: "The share dialog has closed. Your chosen app handles saving or sending the file." })
       }
-
-      const pdfArrayBuffer = doc.output("arraybuffer") as ArrayBuffer
-      const pdfBase64 = toBase64FromArrayBuffer(pdfArrayBuffer)
-
-      const result = await Filesystem.writeFile({
-        path: fileName,
-        data: pdfBase64,
-        directory: Directory.Cache,
-        recursive: true,
-      })
-
-      const fileUri = result.uri?.replace(/\/$/, "")
-
-      if (!fileUri) {
-        throw new Error("No file URI was returned after writing the PDF.")
-      }
-
-      await shareNativeFile({
-        uri: fileUri,
-        title: "NJDrive50 Drive Log",
-        text: "Your supervised driving log PDF is ready.",
-        dialogTitle: "Share PDF",
-      })
-
-      setStatus({
-        type: "success",
-        title: "PDF ready",
-        message: "Your drive log PDF is ready to share.",
-      })
     } catch (error) {
-      console.error("PDF export failed:", error)
-      setStatus({
-        type: "error",
-        title: "PDF export failed",
-        message: "Could not generate the PDF. Please try again.",
-      })
-    } finally {
-      setIsExporting(false)
-      setExportingKind(null)
-    }
-  }, [hasDrives, isExporting, rows, totals, shareNativeFile])
-
-  const exportCSV = useCallback(async () => {
-    if (!hasDrives || isExporting) return
-
-    setIsExporting(true)
-    setExportingKind("csv")
-    setStatus({
-      type: "loading",
-      title: "Generating CSV...",
-      message: "Please wait while your drive log is prepared.",
-    })
-
-    try {
-      const header = [
-        "Start Time",
-        "End Time",
-        "Total Hours",
-        "Day Hours",
-        "Night Hours",
-        "Night Source",
-        "Miles",
-        "Lighting",
-      ]
-
-      const csvRows = rows.map((row) =>
-        [
-          csvEscape(row.start),
-          csvEscape(row.end),
-          csvEscape(formatHoursValue(row.totalHours)),
-          csvEscape(formatHoursValue(row.dayHours)),
-          csvEscape(formatHoursValue(row.nightHours)),
-          csvEscape(row.nightSource),
-          csvEscape(row.miles.toFixed(1)),
-          csvEscape(row.lighting),
-        ].join(",")
-      )
-
-      const csvContent = [header.join(","), ...csvRows].join("\r\n")
-      const fileName = `NJDrive50_Log_${new Date().toISOString().slice(0, 10)}.csv`
-      const isNative = Capacitor.isNativePlatform()
-
-      if (!isNative) {
-        downloadTextFile(csvContent, fileName, "text/csv;charset=utf-8;")
-        setStatus({
-          type: "success",
-          title: "CSV downloaded",
-          message: "Your drive log CSV has been saved.",
-        })
-        return
+      console.error(`${label} export did not finish:`, error)
+      if (mountedRef.current) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (/cancel|dismiss/i.test(message)) {
+          setStatus({ type: "success", title: "Sharing canceled", message: "You can export the log again whenever you are ready." })
+        } else {
+          setStatus({ type: "error", title: `${label} export did not finish`, message: "Could not prepare or share the file. Please try again." })
+        }
       }
-
-      const csvBase64 = toBase64Utf8(csvContent)
-
-      const result = await Filesystem.writeFile({
-        path: fileName,
-        data: csvBase64,
-        directory: Directory.Cache,
-        recursive: true,
-      })
-
-      const fileUri = result.uri?.replace(/\/$/, "")
-
-      if (!fileUri) {
-        throw new Error("No file URI was returned after writing the CSV.")
-      }
-
-      await shareNativeFile({
-        uri: fileUri,
-        title: "NJDrive50 Drive Log CSV",
-        text: "Your supervised driving log CSV is ready.",
-        dialogTitle: "Share CSV",
-      })
-
-      setStatus({
-        type: "success",
-        title: "CSV ready",
-        message: "Your drive log CSV is ready to share.",
-      })
-    } catch (error) {
-      console.error("CSV export failed:", error)
-      setStatus({
-        type: "error",
-        title: "CSV export failed",
-        message: "Could not generate the CSV. Please try again.",
-      })
     } finally {
-      setIsExporting(false)
-      setExportingKind(null)
+      busyRef.current = false
+      if (mountedRef.current) setExportingKind(null)
     }
-  }, [hasDrives, isExporting, rows, shareNativeFile])
+  }, [hasDrives, rows, totals])
+
+  const summary = [
+    { label: "Saved Drives", value: String(rows.length) },
+    { label: "Active Hours", value: formatHoursLabel(totals.totalHours) },
+    { label: "Day Hours", value: formatHoursLabel(totals.dayHours) },
+    { label: "Night Hours", value: formatHoursLabel(totals.nightHours) },
+    { label: "Unclassified Hours", value: formatHoursLabel(totals.unverifiedHours) },
+    { label: "Total Miles", value: `${totals.totalMiles.toFixed(2)} mi` },
+  ]
 
   return (
     <main className="min-h-dvh bg-white px-4 py-6 text-[#08194A] sm:px-6">
-      <section className="mx-auto w-full max-w-3xl space-y-6">
-        {status ? (
-          <StatusBanner status={status} onDismiss={() => setStatus(null)} />
-        ) : null}
-
+      <section className="mx-auto w-full max-w-4xl space-y-6">
+        {status && <StatusBanner status={status} onDismiss={() => setStatus(null)} />}
         <div className="rounded-[28px] border border-[#08194A]/10 bg-[#08194A] px-5 py-6 text-white shadow-[0_14px_34px_rgba(10,30,94,0.18)] sm:px-6">
           <div className="flex flex-col items-center gap-4 text-center">
-            <img
-              src="/NJDrive50_white.png"
-              alt="NJDrive50 Badge"
-              className="h-[96px] w-auto sm:h-[116px]"
-            />
-
+            <img src="/NJDrive50_white.png" alt="NJDrive50 Badge" className="h-[96px] w-auto sm:h-[116px]" />
             <div>
-              <p className="text-[11px] uppercase tracking-[0.22em] text-[#f9c80e]/85">
-                Drive Export
-              </p>
-              <h1 className="mt-2 text-3xl font-extrabold leading-tight">
-                Export Logs
-              </h1>
-              <p className="mt-2 text-sm text-white/75 sm:text-base">
-                Download a CSV or PDF version of your saved supervised-drive
-                history.
-              </p>
+              <p className="text-[11px] uppercase tracking-[0.22em] text-[#f9c80e]/85">Drive Export</p>
+              <h1 className="mt-2 text-3xl font-extrabold leading-tight">Export Logs</h1>
+              <p className="mt-2 text-sm text-white/75 sm:text-base">Download a CSV or PDF version of your saved supervised-drive history.</p>
             </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 rounded-[28px] border border-[#08194A]/10 bg-[#F7F9FC] p-4 shadow-sm sm:grid-cols-2 sm:p-5 lg:grid-cols-4">
-          <div className="rounded-2xl border border-[#08194A]/10 bg-white p-4 shadow-sm">
-            <p className="text-[11px] uppercase tracking-[0.16em] text-[#08194A]/55">
-              Saved Drives
-            </p>
-            <p className="mt-2 text-2xl font-black text-[#08194A]">
-              {rows.length}
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-[#08194A]/10 bg-white p-4 shadow-sm">
-            <p className="text-[11px] uppercase tracking-[0.16em] text-[#08194A]/55">
-              Total Hours
-            </p>
-            <p className="mt-2 text-2xl font-black text-[#08194A]">
-              {formatHoursLabel(totals.totalHours)}
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-[#08194A]/10 bg-white p-4 shadow-sm">
-            <p className="text-[11px] uppercase tracking-[0.16em] text-[#08194A]/55">
-              Day Hours
-            </p>
-            <p className="mt-2 text-2xl font-black text-[#08194A]">
-              {formatHoursLabel(totals.dayHours)}
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-[#08194A]/10 bg-white p-4 shadow-sm">
-            <p className="text-[11px] uppercase tracking-[0.16em] text-[#08194A]/55">
-              Night Hours
-            </p>
-            <p className="mt-2 text-2xl font-black text-[#08194A]">
-              {formatHoursLabel(totals.nightHours)}
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-[#08194A]/10 bg-white p-4 shadow-sm sm:col-span-2 lg:col-span-4">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <p className="text-[11px] uppercase tracking-[0.16em] text-[#08194A]/55">
-                  Total Miles
-                </p>
-                <p className="mt-2 text-2xl font-black leading-none tracking-tight text-[#08194A] sm:text-3xl">
-                  {totals.totalMiles.toFixed(1)}
-                  <span className="ml-1 text-base font-bold text-[#08194A]/65">
-                    mi
-                  </span>
-                </p>
+        <div className="rounded-[28px] border border-[#08194A]/10 bg-[#F7F9FC] p-4 shadow-sm sm:p-5">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {summary.map((item) => (
+              <div key={item.label} className="min-w-0 rounded-2xl border border-[#08194A]/10 bg-white p-3 shadow-sm sm:p-4">
+                <p className="text-[10px] uppercase tracking-[0.12em] text-[#08194A]/60 sm:text-[11px]">{item.label}</p>
+                <p className="mt-2 break-words text-xl font-black tabular-nums sm:text-2xl">{item.value}</p>
               </div>
-
-              <div className="text-sm text-[#08194A]/60 sm:max-w-[22rem] sm:text-right">
-                Export includes timestamps, hour totals, miles, lighting
-                classification, and night-hour source.
-              </div>
-            </div>
+            ))}
           </div>
+          <p className="mt-4 text-xs leading-relaxed text-[#08194A]/70">
+            Recorded active duration excludes setup time and pauses. Timestamp edits use the edited interval.
+            Unclassified hours are active time without a day/night classification.
+          </p>
+          <p className="mt-2 text-xs leading-relaxed text-[#08194A]/70">
+            Preview and PDF values are rounded separately, so displayed rows may not sum exactly to the summary.
+            CSV retains full numeric precision. Timestamps include their displayed time zone.
+          </p>
         </div>
 
         <div className="rounded-[28px] border border-[#08194A]/10 bg-white p-4 shadow-sm sm:p-5">
           <div className="mb-3 flex items-center justify-between gap-3">
-            <h2 className="text-lg font-bold text-[#08194A]">Preview</h2>
+            <h2 className="text-lg font-bold">Preview</h2>
             <span className="rounded-full bg-[#08194A]/6 px-3 py-1 text-xs font-semibold text-[#08194A]/70">
               {hasDrives ? `${rows.length} entries` : "No entries"}
             </span>
           </div>
-
           {!hasDrives ? (
-            <p className="rounded-2xl border border-dashed border-[#08194A]/15 bg-[#F7F9FC] px-4 py-5 text-sm text-[#08194A]/65">
-              No drives to export yet.
-            </p>
+            <p className="rounded-2xl border border-dashed border-[#08194A]/15 bg-[#F7F9FC] px-4 py-5 text-sm text-[#08194A]/65">No drives to export yet.</p>
           ) : (
             <div className="max-h-[24rem] space-y-3 overflow-y-auto pr-1">
               {rows.map((row) => (
-                <div
-                  key={row.id}
-                  className="rounded-2xl border border-[#08194A]/10 bg-[#F7F9FC] p-4"
-                >
+                <div key={row.id} className="rounded-2xl border border-[#08194A]/10 bg-[#F7F9FC] p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <p className="text-base font-bold text-[#08194A]">
-                        {formatHoursLabel(row.totalHours)}
-                      </p>
-                      <p className="mt-1 text-xs text-[#08194A]/65">
-                        {row.start} → {row.end}
-                      </p>
+                      <p className="text-base font-bold">{formatHoursLabel(row.totalHours)} active</p>
+                      <p className="mt-1 text-xs text-[#08194A]/65">Start: {row.start}</p>
+                      <p className="mt-1 text-xs text-[#08194A]/65">End: {row.end}</p>
                     </div>
-
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-full border border-[#08194A]/10 bg-white px-3 py-1 text-xs font-semibold text-[#08194A]/75">
-                        {row.lighting}
-                      </span>
-                      <span
-                        className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                          row.nightSource === "Verified"
-                            ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
-                            : "border border-amber-200 bg-amber-50 text-amber-700"
-                        }`}
-                      >
-                        {row.nightSource}
-                      </span>
+                      <span className="rounded-full border border-[#08194A]/10 bg-white px-3 py-1 text-xs font-semibold text-[#08194A]/75">{row.lighting}</span>
+                      <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${statusStyle(row.verification)}`}>{row.verification}</span>
                     </div>
                   </div>
-
-                  <div className="mt-3 grid grid-cols-1 gap-2 text-xs text-[#08194A]/70 sm:grid-cols-4">
-                    <div className="rounded-xl bg-white px-3 py-2">
-                      Day: {formatHoursLabel(row.dayHours)}
-                    </div>
-                    <div className="rounded-xl bg-white px-3 py-2">
-                      Night: {formatHoursLabel(row.nightHours)}
-                    </div>
-                    <div className="rounded-xl bg-white px-3 py-2">
-                      Source: {row.nightSource}
-                    </div>
-                    <div className="rounded-xl bg-white px-3 py-2">
-                      Miles: {row.miles.toFixed(1)}
-                    </div>
+                  <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-[#08194A]/75 sm:grid-cols-4">
+                    <div className="rounded-xl bg-white px-3 py-2">Day: {formatHoursLabel(row.dayHours)}</div>
+                    <div className="rounded-xl bg-white px-3 py-2">Night: {formatHoursLabel(row.nightHours)}</div>
+                    <div className="rounded-xl bg-white px-3 py-2">Unclassified: {formatHoursValue(row.unverifiedHours)} hrs</div>
+                    <div className="rounded-xl bg-white px-3 py-2">Miles: {row.miles.toFixed(2)}</div>
                   </div>
                 </div>
               ))}
@@ -588,34 +229,17 @@ export default function ExportLog({ setScreen: _setScreen }: ExportLogProps) {
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
-          <button
-            type="button"
-            onClick={exportPDF}
-            disabled={!hasDrives || isExporting}
-            className="min-h-[52px] rounded-xl bg-[#08194A] px-6 py-3.5 font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {isExporting && exportingKind === "pdf"
-              ? "Generating PDF..."
-              : "Export as PDF"}
+          <button type="button" onClick={() => void exportFile("pdf")} disabled={!hasDrives || isExporting}
+            className="min-h-[52px] rounded-xl bg-[#08194A] px-6 py-3.5 font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-60">
+            {exportingKind === "pdf" ? "Generating PDF..." : "Export as PDF"}
           </button>
-
-          <button
-            type="button"
-            onClick={exportCSV}
-            disabled={!hasDrives || isExporting}
-            className="min-h-[52px] rounded-xl bg-[#f9c80e] px-6 py-3.5 font-semibold text-[#08194A] transition disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {isExporting && exportingKind === "csv"
-              ? "Generating CSV..."
-              : "Export as CSV"}
+          <button type="button" onClick={() => void exportFile("csv")} disabled={!hasDrives || isExporting}
+            className="min-h-[52px] rounded-xl bg-[#f9c80e] px-6 py-3.5 font-semibold text-[#08194A] transition disabled:cursor-not-allowed disabled:opacity-60">
+            {exportingKind === "csv" ? "Generating CSV..." : "Export as CSV"}
           </button>
         </div>
-
-        <button
-          type="button"
-          onClick={() => goBack()}
-          className="min-h-[52px] w-full rounded-xl border border-[#08194A]/20 bg-white py-3.5 font-semibold text-[#08194A] transition hover:bg-[#F7F9FC]"
-        >
+        <button type="button" onClick={() => goBack()} disabled={isExporting}
+          className="min-h-[52px] w-full rounded-xl border border-[#08194A]/20 bg-white py-3.5 font-semibold transition hover:bg-[#F7F9FC] disabled:opacity-60">
           Back to History
         </button>
       </section>

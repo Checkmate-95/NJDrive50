@@ -95,7 +95,7 @@ export default function Login() {
         await removeRememberedEmail();
       }
 
-      // Do nothing â€” startupController handles navigation via onAuthStateChanged
+      // Do nothing - startupController handles navigation via onAuthStateChanged
     } catch (err: unknown) {
       setError(getFriendlyError(getFirebaseErrorCode(err)));
       passwordRef.current?.focus();
@@ -174,7 +174,7 @@ export default function Login() {
                   aria-describedby={error ? "login-error" : undefined}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
+                  placeholder="Enter your password"
                   className="w-full rounded-xl border border-[#08194A]/10 bg-[#F7F9FC] px-4 py-3 pr-11 text-sm text-[#08194A] placeholder-[#08194A]/30 outline-none transition focus:border-[#08194A]/40 focus:ring-2 focus:ring-[#08194A]/10"
                 />
                 <button
@@ -252,7 +252,7 @@ export default function Login() {
               disabled={loading}
               className="min-h-[48px] w-full rounded-xl bg-[#08194A] px-4 py-3 text-sm font-extrabold text-white transition hover:bg-[#0A1E5E] disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {loading ? "Signing inâ€¦" : "Sign In"}
+              {loading ? "Signing in..." : "Sign In"}
             </button>
           </form>
         </div>

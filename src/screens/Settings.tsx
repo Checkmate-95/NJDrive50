@@ -71,7 +71,7 @@ export default function Settings() {
             onClick={() => goBack()}
             className="mb-3 inline-flex h-9 w-full items-center justify-center rounded-xl border border-[#08194A]/10 bg-[#F7F9FC] px-3 text-xs font-bold uppercase tracking-[0.14em] text-[#08194A]/70 transition hover:bg-[#EEF3FA]"
           >
-            â† Back
+            Back
           </button>
 
           <div className="mb-1 flex items-center justify-between">
@@ -231,7 +231,7 @@ export default function Settings() {
                 className="flex h-11 w-full items-center justify-between px-4 text-sm font-bold text-[#08194A] transition hover:bg-[#EEF3FA]"
               >
                 <span>Privacy Policy</span>
-                <span className="text-[#08194A]/30">â€º</span>
+                <span className="text-[#08194A]/30">&#8250;</span>
               </button>
               <button
                 type="button"
@@ -239,7 +239,7 @@ export default function Settings() {
                 className="flex h-11 w-full items-center justify-between px-4 text-sm font-bold text-[#08194A] transition hover:bg-[#EEF3FA]"
               >
                 <span>Terms of Use</span>
-                <span className="text-[#08194A]/30">â€º</span>
+                <span className="text-[#08194A]/30">&#8250;</span>
               </button>
             </div>
           </CompactCard>
@@ -294,7 +294,7 @@ function CompactCard({
             {eyebrow}
           </span>
         )}
-        <span className="text-[10px] text-[#08194A]/20">Â·</span>
+        <span className="text-[10px] text-[#08194A]/20">&#183;</span>
         <h2 className="text-sm font-extrabold tracking-tight text-[#08194A]">
           {title}
         </h2>

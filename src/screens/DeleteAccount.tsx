@@ -1,5 +1,5 @@
 // src/screens/DeleteAccount.tsx
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { EmailAuthProvider, reauthenticateWithCredential } from "firebase/auth"
 import { httpsCallable } from "firebase/functions"
 import { auth, functions } from "../firebase"
@@ -50,6 +50,7 @@ function getErrorMessage(error: unknown): string {
 export default function DeleteAccount() {
   const { goBack, setScreen } = useNav()
 
+  const deletingRef = useRef(false)
   const [acknowledged, setAcknowledged] = useState(false)
   const [confirmText, setConfirmText] = useState("")
   const [password, setPassword] = useState("")
@@ -62,7 +63,8 @@ export default function DeleteAccount() {
     () =>
       httpsCallable<DeleteAccountRequest, DeleteAccountResult>(
         functions,
-        "deleteMyAccount"
+        "deleteMyAccount",
+        { timeout: 310000 }
       ),
     []
   )
@@ -87,7 +89,9 @@ export default function DeleteAccount() {
       return
     }
 
-    if (!canSubmit || step === "working") return
+    if (!canSubmit || deletingRef.current) return
+    deletingRef.current = true
+    let localDeletionStarted = false
 
     setErrorMessage("")
     setSuccessMessage("")
@@ -96,6 +100,7 @@ export default function DeleteAccount() {
     try {
       if (needsRecentLogin) {
         if (!email || !password.trim()) {
+          deletingRef.current = false
           setStep("idle")
           setErrorMessage("Please enter your password to continue.")
           return
@@ -105,21 +110,23 @@ export default function DeleteAccount() {
         await reauthenticateWithCredential(user, credential)
       }
 
-      // Native Room DB wipe must happen BEFORE the Firebase call â€” if the
+      // Native Room DB wipe must happen BEFORE the Firebase call - if the
       // native side rejects (e.g. a drive is currently ACTIVE), we want to
       // stop here rather than tell the user the account was deleted when
       // on-device drive_points/drive_sessions/finalized_drives tables
       // were never touched.
       if (Capacitor.isNativePlatform()) {
         try {
+          localDeletionStarted = true
           await Drive.deleteAllLocalData({ userId: user.uid })
         } catch (nativeError) {
           console.error("[Drive] deleteAllLocalData failed:", nativeError)
+          deletingRef.current = false
           setStep("idle")
           setErrorMessage(
             getErrorCode(nativeError) === "DRIVE_STILL_ACTIVE"
               ? "Please stop your active drive before deleting your account."
-              : "Local drive deletion was not confirmed. Try again before continuing."
+              : "Local deletion was not fully confirmed. Some local data may already be removed. Retry to finish."
           )
           return
         }
@@ -129,6 +136,7 @@ export default function DeleteAccount() {
         throw new Error("The account changed during deletion.")
       }
       // Complete local cleanup while the account is still available for retry.
+      localDeletionStarted = true
       await clearLocalSessionState({ userId: user.uid, email })
       if (auth.currentUser?.uid !== user.uid) {
         throw new Error("The account changed during deletion.")
@@ -156,7 +164,14 @@ export default function DeleteAccount() {
       }
 
       setStep("idle")
-      setErrorMessage(getErrorMessage(error))
+      setErrorMessage(
+        getErrorMessage(error) +
+          (localDeletionStarted
+            ? " Some local data may already be removed. Deletion across this device and the server was not fully confirmed; retry to finish."
+            : "")
+      )
+    } finally {
+      deletingRef.current = false
     }
   }
 
@@ -169,7 +184,7 @@ export default function DeleteAccount() {
             onClick={() => goBack("settings")}
             className="mb-3 inline-flex h-10 w-full items-center justify-center rounded-xl border border-[#08194A]/10 bg-[#F7F9FC] px-3 text-xs font-bold uppercase tracking-[0.14em] text-[#08194A]/70 transition hover:bg-[#EEF3FA]"
           >
-            â† Back to Settings
+            Back to Settings
           </button>
 
           <div className="mb-1 flex items-center justify-between gap-2">
@@ -198,13 +213,14 @@ export default function DeleteAccount() {
               What happens when you delete your account
             </p>
             <ul className="mt-2 space-y-1 text-xs leading-5 text-red-700">
-              <li>â€¢ Your NJDrive50 account will be permanently deleted.</li>
-              <li>â€¢ Your access to sign in and use account-based features will be removed.</li>
+              <li>&#8226; Your NJDrive50 account will be permanently deleted.</li>
+              <li>&#8226; Your access to sign in and use account-based features will be removed.</li>
               <li>
-                â€¢ Your associated app data will be deleted, except where limited retention is
+                &#8226; Your associated app data will be deleted, except where limited retention is
                 required for legal, security, fraud-prevention, or compliance reasons.
               </li>
-              <li>â€¢ This action cannot be undone.</li>
+              <li>&#8226; Deleting your account does not cancel a Google Play subscription. Cancel it separately in Google Play.</li>
+              <li>&#8226; This action cannot be undone.</li>
             </ul>
           </div>
 
@@ -300,18 +316,18 @@ export default function DeleteAccount() {
 
           <div className="rounded-2xl border border-[#08194A]/10 bg-white px-4 py-3 shadow-sm">
             <p className="text-xs font-semibold text-[#08194A]">
-              Prefer to request deletion on the website?
+              Need help with account deletion?
             </p>
             <p className="mt-1 text-xs leading-5 text-[#08194A]/70">
-              You can also request account and associated data deletion through our secure web
-              page if you no longer have access to the app.
+              Delete your account using the confirmation above. For instructions, open our
+              website. If you cannot access the app, contact support@njdrive50.com for help.
             </p>
             <button
               type="button"
               onClick={openWebDeletion}
               className="mt-2 h-10 w-full rounded-xl border border-[#08194A]/12 bg-[#F7F9FC] px-4 text-xs font-bold text-[#08194A] transition hover:bg-[#EEF3FA]"
             >
-              Open Account Deletion Page
+              View Account Deletion Instructions
             </button>
           </div>
         </section>

@@ -1,7 +1,7 @@
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 import * as admin from "firebase-admin";
-import { deleteCollectionRecursive } from "./utils/deleteCollection";
+import { deleteDocumentRecursive } from "./utils/deleteCollection";
 import { USER_STORAGE_ROOT } from "./config/storage";
 
 if (!admin.apps.length) {
@@ -16,18 +16,6 @@ type DeleteMyAccountResponse = {
   success: boolean;
   message: string;
 };
-
-const FIRESTORE_COLLECTIONS = [
-  "drives",
-  "exports",
-  "milestones",
-  "onboarding",
-  "paperwork",
-  "teenInfo",
-  "parentInfo",
-  "activeDrive",
-  "settings",
-] as const;
 
 export const deleteMyAccount = onCall<
   DeleteMyAccountRequest,
@@ -61,31 +49,9 @@ export const deleteMyAccount = onCall<
     logger.info("Starting deleteMyAccount.", { uid });
 
     try {
-      await Promise.all(
-        FIRESTORE_COLLECTIONS.map(async (collectionName) => {
-          const fullCollectionPath = `users/${uid}/${collectionName}`;
-
-          logger.info("Deleting Firestore subcollection.", {
-            uid,
-            fullCollectionPath,
-          });
-
-          const collectionRef = admin.firestore().collection(fullCollectionPath);
-          await deleteCollectionRecursive(collectionRef);
-        })
-      );
-
-      logger.info("Deleting parent user document.", { uid });
-      await admin
-        .firestore()
-        .doc(`users/${uid}`)
-        .delete()
-        .catch((error: unknown) => {
-          logger.warn("Parent user document delete skipped or failed.", {
-            uid,
-            errorMessage: error instanceof Error ? error.message : String(error),
-          });
-        });
+      // Delete the complete UID-scoped tree, including nested or future collections.
+      // Do not swallow failures: keep the login available until cleanup succeeds.
+      await deleteDocumentRecursive(admin.firestore().doc(`users/${uid}`));
 
       const bucket = admin.storage().bucket();
       const prefix = `${USER_STORAGE_ROOT}/${uid}/`;

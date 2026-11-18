@@ -10,6 +10,17 @@ import androidx.room.Update
 @Dao
 interface DriveDao {
 
+    /** Every retained Room drive ID, including rows whose ownership metadata is missing. */
+    @Query("""
+        SELECT driveId FROM drive_sessions
+        UNION
+        SELECT driveId FROM finalized_drives
+        UNION
+        SELECT driveId FROM drive_points
+        ORDER BY driveId
+    """)
+    suspend fun getAllDriveIdsForDeletion(): List<String>
+
     // Raw GPS evidence
 
     @Insert

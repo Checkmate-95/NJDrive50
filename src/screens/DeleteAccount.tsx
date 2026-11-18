@@ -6,6 +6,7 @@ import { auth, functions } from "../firebase"
 import { useNav } from "../state/navStore"
 import { Capacitor } from "@capacitor/core"
 import Drive from "../native/drive"
+import { nativeDeletionErrorMessage } from "../utils/nativeDeletionError"
 import { clearLocalSessionState } from "../utils/devReset"
 
 type DeleteAccountRequest = {
@@ -124,9 +125,7 @@ export default function DeleteAccount() {
           deletingRef.current = false
           setStep("idle")
           setErrorMessage(
-            getErrorCode(nativeError) === "DRIVE_STILL_ACTIVE"
-              ? "Please stop your active drive before deleting your account."
-              : "Local deletion was not fully confirmed. Some local data may already be removed. Retry to finish."
+            nativeDeletionErrorMessage(getErrorCode(nativeError), true)
           )
           return
         }

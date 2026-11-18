@@ -505,7 +505,7 @@ class DriveTrackingService : Service() {
     ): DriveCommandBridge.Outcome {
         val outcome = try {
             if (activeDriveId != null &&
-                (runtimeState == null || runtimeState?.ownerUserId == userId)
+                (runtimeState?.ownerUserId.isNullOrBlank() || runtimeState?.ownerUserId == userId)
             ) {
                 throw ServiceCommandException(
                     "DRIVE_STILL_ACTIVE", "Stop your unfinished drive before deleting data."
@@ -513,46 +513,75 @@ class DriveTrackingService : Service() {
             }
             withContext(Dispatchers.IO) {
                 val database = DriveDatabase.getInstance(applicationContext)
-                val ownedIds = mutableListOf<String>()
-                for (driveId in runtimeStore.listDriveIds()) {
-                    when (val read = runtimeStore.readSafely(driveId)) {
-                        is DriveRuntimeRead.Unavailable -> throw ServiceCommandException(
-                            "RUNTIME_UNAVAILABLE", "Drive metadata could not be read. Try deletion again."
+                val reviewStore = ReviewedDriveOwnershipStore(applicationContext)
+                val reviewedOwnership = if (deleteDriveLogs) reviewStore.read() else emptyMap()
+                val ownedIds = database.withTransaction {
+                    // Include Room-only rows: missing metadata must not hide retained GPS evidence.
+                    val roomIds = if (deleteDriveLogs) dao.getAllDriveIdsForDeletion() else emptyList()
+                    val candidateIds = (runtimeStore.listDriveIds() + roomIds).distinct().sorted()
+                    val records = candidateIds.map { driveId ->
+                        val session = dao.getSession(driveId)
+                        val finalized = dao.getFinalizedDrive(driveId)
+                        DriveDeletionPlanner.Record(
+                            driveId = driveId,
+                            runtime = runtimeStore.readSafely(driveId),
+                            sessionStartedAtMs = session?.startedAtMs,
+                            finalizedStartedAtMs = finalized?.startedAtMs,
+                            sessionStatus = session?.status,
+                            reviewedOwnership = reviewedOwnership[driveId]
                         )
-                        is DriveRuntimeRead.Valid -> {
-                            if (read.state.ownerUserId != userId) continue
-                            val session = dao.getSession(driveId)
-                            val finalized = dao.getFinalizedDrive(driveId)
-                            DriveOwnership.requireOwnedRuntime(
-                                driveId, userId, read, session?.startedAtMs ?: finalized?.startedAtMs
-                            )
-                            if (finalized != null && finalized.startedAtMs != read.state.startedAtMs) {
-                                throw ServiceCommandException(
-                                    "RUNTIME_INVALID", "Saved ownership does not match this drive."
-                                )
-                            }
-                            if (session?.status == "ACTIVE") {
-                                throw ServiceCommandException(
-                                    "DRIVE_STILL_ACTIVE", "Stop your unfinished drive before deleting data."
-                                )
-                            }
-                            ownedIds.add(driveId)
-                        }
-                        // Ownership cannot be inferred from unreadable or legacy records.
-                        DriveRuntimeRead.Missing, is DriveRuntimeRead.Corrupt -> Unit
                     }
-                }
-                if (deleteDriveLogs) {
-                    database.withTransaction {
-                        for (driveId in ownedIds) {
+                    // Debug-only, read-only inventory. Never log owners or GPS coordinates.
+                    if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                        Log.d(TAG, "Deletion inventory: candidates=${records.size} roomIds=${roomIds.size}")
+                        for (record in records) {
+                            val metadataIssue = when (val read = record.runtime) {
+                                DriveRuntimeRead.Missing -> "MISSING"
+                                is DriveRuntimeRead.Corrupt -> "CORRUPT"
+                                is DriveRuntimeRead.Unavailable -> "UNAVAILABLE"
+                                is DriveRuntimeRead.Valid -> when {
+                                    read.state.driveId != record.driveId -> "ID_MISMATCH"
+                                    read.state.ownerUserId.isNullOrBlank() -> "OWNER_MISSING"
+                                    else -> null
+                                }
+                            }
+                            if (metadataIssue != null) {
+                                Log.w(TAG, "Deletion ownership review: driveId=${record.driveId} " +
+                                    "metadata=$metadataIssue roomPresent=${record.driveId in roomIds} " +
+                                    "sessionStart=${record.sessionStartedAtMs} " +
+                                    "finalizedStart=${record.finalizedStartedAtMs} status=${record.sessionStatus}")
+                            }
+                        }
+                    }
+                    // Finish all ownership checks before the first destructive statement.
+                    val ids = DriveDeletionPlanner.ownedIds(
+                        userId, records, requireKnownOwners = deleteDriveLogs
+                    )
+                    accountStore.requireCurrent(userId, executingAccountRevision ?: "")
+                    if (deleteDriveLogs) {
+                        for (driveId in ids) {
                             dao.deletePointsForDrive(driveId)
                             dao.deleteFinalizedDrive(driveId)
                             dao.deleteSession(driveId)
                         }
+                        // A detected account transition rolls the Room transaction back.
+                        accountStore.requireCurrent(userId, executingAccountRevision ?: "")
                     }
-                    // If this commit fails after Room, retained metadata makes
-                    // the same request retryable. Never acknowledge partial cleanup.
+                    ids
+                }
+                if (deleteDriveLogs) {
+                    // Room and preferences cannot commit atomically. Keep metadata until
+                    // Room commits so a failure or interruption remains retryable.
+                    accountStore.requireCurrent(userId, executingAccountRevision ?: "")
                     for (driveId in ownedIds) runtimeStore.delete(driveId)
+                    // Remove this account's review proofs only once their Room rows are gone.
+                    // Also finishes cleanup after an earlier post-commit write failure.
+                    val retainedIds = dao.getAllDriveIdsForDeletion().toSet()
+                    val completedReviewIds = reviewedOwnership.filter { (id, proof) ->
+                        proof.ownerUserId == userId && id !in retainedIds
+                    }.keys
+                    accountStore.requireCurrent(userId, executingAccountRevision ?: "")
+                    reviewStore.remove(completedReviewIds)
                 }
             }
             unfinishedSessionCount = null

@@ -7,6 +7,7 @@ import { useNav } from "../state/navStore";
 import { deleteDriveHistoryForUser } from "../state/driveStore";
 import { resetActiveDriveStore } from "../state/activeDriveStore";
 import Drive from "../native/drive";
+import { nativeDeletionErrorMessage } from "../utils/nativeDeletionError";
 
 type DeleteDataPayload = {
   deleteDriveLogs: boolean;
@@ -120,9 +121,7 @@ export default function DeleteData() {
           deletingRef.current = false;
           setStep("idle");
           setErrorMessage(
-            getErrorCode(nativeError) === "DRIVE_STILL_ACTIVE"
-              ? "Please stop your active drive before deleting this data."
-              : "Local deletion was not fully confirmed. Some local data may already be removed. Retry to finish."
+            nativeDeletionErrorMessage(getErrorCode(nativeError), false)
           );
           return;
         }

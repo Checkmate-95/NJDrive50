@@ -1,10 +1,19 @@
 // src/data/practiceQuestions.ts
-// Backward-compatible practice data for existing PracticeTestPanel usage.
-// Keeps the original field shape used by the UI:
-// id, question, answers, correctIndex, explanation
+// Independent NJ permit-study questions.
+// Reviewed December 6, 2026.
+// Keeps the existing 50 IDs and field shape for app and website.
+// These are not official MVC exam questions or a complete study syllabus.
 //
-// Content is intentionally short, original, and topic-oriented so the app
-// can support study/review without embedding a large exam-style question bank.
+// References:
+// https://www.nj.gov/mvc/pdf/license/drivermanual.pdf
+// https://www.nj.gov/mvc/license/firstlic.htm
+// https://www.nj.gov/mvc/license/licfees.htm
+// https://www.nj.gov/mvc/license/sample_knowledge_test.htm
+// https://www.nj.gov/mvc/drivertopics/driversafe.htm
+// https://pub.njleg.state.nj.us/Bills/2024/PL25/248_.HTM
+// Lane markings: FHWA MUTCD, Part 3.
+// https://highways.dot.gov/safety/proven-safety-countermeasures/roundabouts
+// https://www.weather.gov/safety/flood-turn-around-dont-drown
 
 export interface PracticeQuestion {
   id: string
@@ -17,7 +26,8 @@ export interface PracticeQuestion {
 export const practiceQuestions: PracticeQuestion[] = [
   {
     id: "q1",
-    question: "What is the safest approach when driving through a school area?",
+    question:
+      "What is the safest approach when driving through a school area?",
     answers: [
       "Keep normal speed if traffic is light",
       "Slow down, follow posted signs, and watch for children",
@@ -30,33 +40,36 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q2",
-    question: "When should headlights be turned on?",
+    question:
+      "In New Jersey, when are headlights required during rain or snow?",
     answers: [
-      "Only on highways",
-      "Whenever driving feels difficult",
-      "At required night hours and when visibility is poor",
-      "Only during heavy rain",
+      "Only after the streetlights come on",
+      "Only when driving on a highway",
+      "When windshield wipers are being used",
+      "Only when another vehicle is approaching",
     ],
     correctIndex: 2,
     explanation:
-      "Headlights are required during certain night-time hours and whenever visibility is reduced.",
+      "Use headlights with the wipers in rain, snow, or ice. They are also required from 30 minutes after sunset to 30 minutes before sunrise and when visibility is 500 feet or less.",
   },
   {
     id: "q3",
-    question: "What should a driver do at a flashing red signal?",
+    question:
+      "What must you do at a flashing red traffic signal at an intersection?",
     answers: [
-      "Proceed if no cars are coming",
-      "Treat it like a stop and continue when safe",
-      "Slow slightly and keep moving",
-      "Turn only if traffic is clear",
+      "Slow down without stopping if traffic is light",
+      "Stop completely, yield as necessary, and proceed when safe",
+      "Wait until the signal changes to green",
+      "Stop only when another vehicle is present",
     ],
     correctIndex: 1,
     explanation:
-      "A flashing red signal should be treated like a stop sign: come to a complete stop and proceed only when safe.",
+      "A flashing red intersection signal requires a full stop. Check for traffic and pedestrians, yield as required, and continue only when safe.",
   },
   {
     id: "q4",
-    question: "What do yellow warning signs generally tell drivers?",
+    question:
+      "What do yellow warning signs generally tell drivers?",
     answers: [
       "A hazard or road condition change is ahead",
       "Parking is allowed",
@@ -69,46 +82,50 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q5",
-    question: "When must drivers yield to pedestrians?",
+    question:
+      "A pedestrian is lawfully crossing your lane in a marked crosswalk. What must you do?",
     answers: [
-      "Only if a crossing guard is present",
-      "Only in marked crosswalks",
-      "Whenever pedestrians are lawfully crossing",
-      "Only during daylight",
+      "Slow down and drive around the pedestrian",
+      "Continue if you have the right-of-way",
+      "Stop and remain stopped until the pedestrian clears your lane and the adjacent lane in your direction",
+      "Stop only if a crossing guard is present",
     ],
     correctIndex: 2,
     explanation:
-      "Drivers must yield to pedestrians who are crossing as required by law, including crosswalk situations.",
+      "Make a full stop and wait until the pedestrian clears your lane and the next lane going the same way. Never pass a vehicle stopped at a crosswalk.",
   },
   {
     id: "q6",
-    question: "What is a safe rule for following distance in normal conditions?",
+    question:
+      "Which following-distance method does the NJ Driver Manual teach for good driving conditions?",
     answers: [
-      "Stay one car length back",
-      "Use at least a basic time gap and increase it when needed",
-      "Follow closely in city traffic",
-      "Match the distance of the driver behind you",
+      "Keep a one-second gap",
+      "Use the three-seconds-plus rule",
+      "Keep exactly one car length at every speed",
+      "Follow as closely as the driver behind you",
     ],
     correctIndex: 1,
     explanation:
-      "A time-gap approach is safer than guessing by car length, and the gap should increase in poor conditions.",
+      "Allow at least three seconds in good conditions. In bad weather, increase the gap to four or more seconds, with extra space as needed.",
   },
   {
     id: "q7",
-    question: "Before changing lanes, what should you do first?",
+    question:
+      "Which actions help you change lanes safely?",
     answers: [
-      "Accelerate immediately",
-      "Check mirrors, blind spots, and signal",
-      "Look only in the rearview mirror",
-      "Honk to warn other drivers",
+      "Signal and immediately move into the next lane",
+      "Signal, check mirrors and blind spots, and move only when clear",
+      "Check only the rearview mirror before moving",
+      "Rely on the other driver to make space",
     ],
     correctIndex: 1,
     explanation:
-      "A safe lane change includes checking mirrors, checking blind spots, signaling, and moving only when safe.",
+      "Signal your intention and check mirrors and blind spots before moving. Change lanes only when there is a safe gap.",
   },
   {
     id: "q8",
-    question: "What does a red octagonal sign mean?",
+    question:
+      "What does a red octagonal sign mean?",
     answers: [
       "Yield",
       "Do not enter",
@@ -121,7 +138,8 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q9",
-    question: "What should a driver do when roads are wet or slippery?",
+    question:
+      "What should a driver do when roads are wet or slippery?",
     answers: [
       "Drive at the posted limit no matter what",
       "Use cruise control for stability",
@@ -134,46 +152,50 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q10",
-    question: "What is the safest response to an approaching emergency vehicle using lights and siren?",
+    question:
+      "An emergency vehicle approaches from behind with its siren and emergency lights on. What should you do?",
     answers: [
-      "Continue driving normally",
-      "Move right and stop when required",
-      "Race ahead to clear the lane",
-      "Stop in the middle of the road",
+      "Maintain your speed until it changes lanes",
+      "Move to the right and stop safely to let it pass",
+      "Stop immediately in your travel lane",
+      "Follow closely behind it through traffic",
     ],
     correctIndex: 1,
     explanation:
-      "Drivers should yield appropriately and move out of the way for emergency vehicles as required by law.",
+      "Yield by moving safely to the right and stopping for the vehicle to pass. If already in an intersection, clear it safely before pulling over.",
   },
   {
     id: "q11",
-    question: "Why is it important to study GDL rules carefully?",
+    question:
+      "May an under-21 NJ GDL permit holder use a hands-free phone while driving?",
     answers: [
-      "They apply only to commercial drivers",
-      "They are optional suggestions",
-      "New drivers may have special restrictions and requirements",
-      "They matter only after a traffic ticket",
+      "Yes, if a supervising adult approves",
+      "Yes, after completing six months of practice",
+      "No, the restriction includes hands-free phone use",
+      "Yes, if the call lasts less than one minute",
     ],
     correctIndex: 2,
     explanation:
-      "Graduated Driver License rules can include limits and requirements that new drivers must follow.",
+      "GDL restrictions prohibit handheld and hands-free phone use while driving. Permission from a supervising adult does not remove the restriction.",
   },
   {
     id: "q12",
-    question: "What is the safest attitude toward alcohol, drugs, or impairing medication and driving?",
+    question:
+      "A medication label warns that it may cause drowsiness. What is the safest approach before driving?",
     answers: [
-      "It is fine if you feel confident",
-      "Only illegal substances matter",
-      "Impairment and driving do not mix",
-      "Coffee cancels impairment",
+      "Assume it is safe because the medication is legal",
+      "Use coffee to cancel any effects",
+      "Check the warning and professional guidance, and do not drive while impaired",
+      "Drive only on familiar roads",
     ],
     correctIndex: 2,
     explanation:
-      "Driving while impaired by alcohol, drugs, or some medications is dangerous and can be unlawful.",
+      "Legal and prescribed medicines can still impair driving. Follow the medication warning and guidance from a doctor or pharmacist; do not drive when affected.",
   },
   {
     id: "q13",
-    question: "What should you do if another driver is tailgating you?",
+    question:
+      "What should you do if another driver is tailgating you?",
     answers: [
       "Brake suddenly to warn them",
       "Block them from passing",
@@ -186,7 +208,8 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q14",
-    question: "What is the safest lighting choice when driving in fog?",
+    question:
+      "What is the safest lighting choice when driving in fog?",
     answers: [
       "High beams",
       "No lights",
@@ -199,7 +222,8 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q15",
-    question: "What should you do if you become drowsy while driving?",
+    question:
+      "What should you do if you become drowsy while driving?",
     answers: [
       "Open the window and keep going",
       "Turn up music and continue",
@@ -212,7 +236,8 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q16",
-    question: "What does a Yield sign require?",
+    question:
+      "What does a Yield sign require?",
     answers: [
       "Always a full stop",
       "Ignore cross traffic if you are first",
@@ -225,7 +250,8 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q17",
-    question: "Why are blind-spot checks important?",
+    question:
+      "Why are blind-spot checks important?",
     answers: [
       "Mirrors do not show every area beside your vehicle",
       "They are only needed on highways",
@@ -238,33 +264,36 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q18",
-    question: "What should drivers do when approaching a stopped school bus with flashing red lights?",
+    question:
+      "Away from a school, a school bus stops on an undivided two-lane road with red lights flashing. How far away must approaching drivers stop?",
     answers: [
-      "Pass carefully if no children are visible",
-      "Stop at least 25 feet away unless a divided-road exception applies",
-      "Keep moving slowly in every situation",
-      "Use the shoulder to go around if traffic is backed up",
+      "At least 10 feet",
+      "At least 25 feet",
+      "At least 15 feet",
+      "At least 50 feet",
     ],
     correctIndex: 1,
     explanation:
-      "In New Jersey, drivers generally must stop at least 25 feet from a stopped school bus with flashing red lights, with limited exceptions on certain divided roadways.",
+      "Drivers in both directions must stop at least 25 feet away. On the opposite side of a raised median or safety island, the manual instead calls for slowing to 10 mph. Painted lines alone do not create that exception.",
   },
   {
     id: "q19",
-    question: "What is the safest response if your vehicle begins to skid?",
+    question:
+      "If the rear of your vehicle begins to skid to the right, how should you initially steer?",
     answers: [
-      "Brake hard immediately",
-      "Steer wildly away from the skid",
-      "Ease off the gas and steer smoothly",
-      "Accelerate sharply",
+      "Sharply to the left while braking hard",
+      "Keep the steering wheel fixed and accelerate",
+      "Gently to the right, without oversteering",
+      "Turn the steering wheel fully in either direction",
     ],
     correctIndex: 2,
     explanation:
-      "During a skid, abrupt braking or steering can make things worse; smooth control inputs are safer.",
+      "Ease off the accelerator and steer in the direction the rear is sliding. As control returns, straighten the wheels. Avoid hard braking and oversteering.",
   },
   {
     id: "q20",
-    question: "What is the best main source for studying the NJ knowledge test?",
+    question:
+      "What is the best main source for studying the NJ knowledge test?",
     answers: [
       "Random online comments",
       "Only a friend's memory of the test",
@@ -277,7 +306,8 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q21",
-    question: "What does a flashing yellow signal mean?",
+    question:
+      "What does a flashing yellow signal mean?",
     answers: [
       "Stop completely before proceeding",
       "The light is about to turn red",
@@ -290,7 +320,8 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q22",
-    question: "In New Jersey, what is the speed limit in a school zone unless otherwise posted?",
+    question:
+      "Unless a different limit is posted, what school-zone speed limit does the NJ Driver Manual list?",
     answers: [
       "15 mph",
       "25 mph",
@@ -299,11 +330,12 @@ export const practiceQuestions: PracticeQuestion[] = [
     ],
     correctIndex: 1,
     explanation:
-      "The default speed limit in a New Jersey school zone is 25 mph unless a different limit is posted.",
+      "The manual lists 25 mph for school zones. Obey posted signs and reduce speed further whenever children, traffic, or other conditions require it.",
   },
   {
     id: "q23",
-    question: "When are you required to use your turn signal?",
+    question:
+      "When are you required to use your turn signal?",
     answers: [
       "Only on highways",
       "Only when other cars are nearby",
@@ -316,20 +348,22 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q24",
-    question: "What should you do when a traffic light is not working at an intersection?",
+    question:
+      "All lights at an intersection are out, and no officer is directing traffic. What should you do?",
     answers: [
-      "The driver on the wider road always goes first",
+      "Continue if you are on the wider road",
       "Treat the intersection as a four-way stop",
-      "Proceed without stopping if no cars are present",
-      "Yield only to vehicles on your right",
+      "Stop only if you see another vehicle",
+      "Follow the vehicle ahead without stopping",
     ],
     correctIndex: 1,
     explanation:
-      "When a traffic signal is out, drivers should treat the intersection as a four-way stop.",
+      "Stop completely and proceed using four-way-stop rules when safe. If an officer is directing traffic, follow the officer instead.",
   },
   {
     id: "q25",
-    question: "What is the legal blood alcohol concentration (BAC) limit for drivers 21 and older in New Jersey?",
+    question:
+      "For a driver age 21 or older operating a non-commercial vehicle, what BAC establishes intoxication under NJ law based on BAC alone?",
     answers: [
       "0.05%",
       "0.08%",
@@ -338,37 +372,40 @@ export const practiceQuestions: PracticeQuestion[] = [
     ],
     correctIndex: 1,
     explanation:
-      "In New Jersey, a BAC of 0.08% or higher is considered legally impaired for drivers 21 and older.",
+      "The BAC threshold is 0.08%. A lower BAC does not guarantee safe or lawful driving: impairment can still support a DWI charge.",
   },
   {
     id: "q26",
-    question: "What is the BAC limit for drivers under 21 in New Jersey?",
+    question:
+      "At what BAC does the New Jersey underage drinking-and-driving rule begin for drivers under 21?",
     answers: [
       "0.08%",
       "0.05%",
-      "0.02%",
-      "0.00%",
+      "0.01%",
+      "0.10%",
     ],
     correctIndex: 2,
     explanation:
-      "New Jersey has a zero-tolerance policy for underage drivers. A BAC of 0.01% or higher can result in penalties — effectively 0.02% is the threshold for DUI charges.",
+      "The underage rule begins at 0.01% BAC. Do not drink before driving; a smaller number is not a safe-driving allowance.",
   },
   {
     id: "q27",
-    question: "When driving on a highway and an entrance ramp vehicle is merging, what should you do?",
+    question:
+      "You are on a highway when a vehicle approaches on an entrance ramp. What is a safe way to help it merge?",
     answers: [
-      "Speed up to get ahead of them",
-      "Always stop to let them in",
-      "Move over or adjust speed to help them merge safely if possible",
-      "Flash your headlights as a warning",
+      "Accelerate to prevent the vehicle from entering",
+      "Stop in your lane to let it enter",
+      "Adjust speed or change lanes if safe, without making an abrupt maneuver",
+      "Assume the merging driver must enter immediately",
     ],
     correctIndex: 2,
     explanation:
-      "When safe to do so, adjusting speed or lane position to allow merging vehicles in helps traffic flow smoothly and reduces collision risk.",
+      "The entering driver must yield to highway traffic. When safe, you can help by adjusting your speed or lane position; avoid sudden braking or unsafe lane changes.",
   },
   {
     id: "q28",
-    question: "What does a white rectangular sign typically indicate?",
+    question:
+      "What does a white rectangular sign typically indicate?",
     answers: [
       "A warning about road hazards",
       "Regulatory information such as speed limits or turn restrictions",
@@ -381,20 +418,22 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q29",
-    question: "What is the correct action when you hear a siren but cannot see the emergency vehicle?",
+    question:
+      "You hear an emergency siren but cannot yet see the vehicle. What is the safest response?",
     answers: [
-      "Keep driving until the vehicle is visible",
-      "Slow down, move right, and be prepared to stop",
-      "Pull into the nearest driveway immediately",
-      "Speed up to clear the intersection",
+      "Ignore it until you can see the vehicle",
+      "Check your surroundings, slow down, and safely position yourself to yield",
+      "Enter the next intersection to get out of the way",
+      "Brake suddenly without checking traffic",
     ],
     correctIndex: 1,
     explanation:
-      "When you hear a siren, slow down and move toward the right side of the road even before you can see the vehicle.",
+      "Look and listen to locate the vehicle. Make a controlled move to yield safely, pulling right and stopping as the emergency vehicle approaches.",
   },
   {
     id: "q30",
-    question: "What is the purpose of rumble strips on the side of a road?",
+    question:
+      "What is the purpose of rumble strips on the side of a road?",
     answers: [
       "To mark bicycle lanes",
       "To alert drivers who are drifting off the roadway",
@@ -407,7 +446,8 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q31",
-    question: "In New Jersey, how far before a turn must you signal?",
+    question:
+      "In New Jersey, how far before a turn must you signal?",
     answers: [
       "At least 10 feet",
       "At least 50 feet",
@@ -420,20 +460,22 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q32",
-    question: "What does a green arrow signal mean?",
+    question:
+      "A green arrow points left. What does it permit you to do?",
     answers: [
-      "Yield to oncoming traffic before turning",
-      "You may move in the direction of the arrow — the path is protected",
-      "Pedestrians have the right of way",
-      "Proceed only if the intersection is clear",
+      "Turn in either direction if the road appears clear",
+      "Turn left after checking the intersection and yielding to anyone still in your path",
+      "Turn left without checking for pedestrians",
+      "Ignore a pedestrian who has not finished crossing",
     ],
     correctIndex: 1,
     explanation:
-      "A green arrow is a protected signal meaning traffic in your path has been stopped and you may move in that direction.",
+      "Proceed in the arrow direction with caution. A green arrow does not remove your duty to yield to pedestrians or other traffic still in the intersection.",
   },
   {
     id: "q33",
-    question: "What should you do if you miss your highway exit?",
+    question:
+      "What should you do if you miss your highway exit?",
     answers: [
       "Reverse on the shoulder to reach the exit",
       "Stop and wait for traffic to clear",
@@ -446,85 +488,92 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q34",
-    question: "What is the correct hand position recommended for steering?",
+    question:
+      "For normal driving, what steering-wheel hand position does the NJ Driver Manual recommend?",
     answers: [
-      "One hand at the top of the wheel",
-      "Both hands low on the wheel",
+      "One hand at 12 o'clock",
+      "Both hands together at the bottom",
       "Hands at the 9 and 3 o'clock positions",
-      "Hands at 12 and 6 o'clock",
+      "Hands at the 12 and 6 o'clock positions",
     ],
     correctIndex: 2,
     explanation:
-      "The 9 and 3 o'clock position provides good vehicle control and is the currently recommended hand placement.",
+      "The manual recommends 9 and 3 for normal driving, with your hands on the outside of the rim. Maintain a firm, comfortable grip.",
   },
   {
     id: "q35",
-    question: "What does it mean when pavement markings are yellow?",
+    question:
+      "What do yellow centerlines generally separate?",
     answers: [
-      "They separate traffic moving in the same direction",
-      "They mark the right edge of the road",
-      "They separate traffic moving in opposite directions",
-      "They indicate a no-passing zone only",
+      "Traffic traveling in the same direction",
+      "A travel lane from the right shoulder",
+      "Traffic traveling in opposite directions",
+      "A parking lane from a bicycle lane",
     ],
     correctIndex: 2,
     explanation:
-      "Yellow pavement markings separate lanes of traffic traveling in opposite directions.",
+      "Yellow centerlines divide opposing traffic. Whether a line is solid or broken helps determine where passing is permitted.",
   },
   {
     id: "q36",
-    question: "When is it legal to pass on the right in New Jersey?",
+    question:
+      "The vehicle ahead is turning left. When may you pass it on the right in New Jersey?",
     answers: [
-      "Whenever traffic is moving slowly",
-      "Only on roads with two or more lanes moving in the same direction",
-      "On any road if the left lane is occupied",
-      "Only on one-way streets with no markings",
+      "Whenever you can fit on the shoulder",
+      "When there is enough lawful roadway space and passing can be done safely without using the shoulder",
+      "Only when your road has at least three lanes",
+      "Whenever the driver ahead has slowed down",
     ],
     correctIndex: 1,
     explanation:
-      "Passing on the right is permitted in New Jersey on roads with multiple lanes traveling in the same direction.",
+      "Passing a left-turning vehicle on the right is allowed when safe and there is sufficient roadway space. Do not use the shoulder. Some multilane roads also permit right-side passing.",
   },
   {
     id: "q37",
-    question: "What should you do if your accelerator sticks while driving?",
+    question:
+      "What should you do if your accelerator sticks while driving?",
     answers: [
-      "Turn off the engine immediately at highway speed",
-      "Shift to neutral, steer safely, and brake to a stop",
-      "Pump the accelerator to free it",
-      "Steer into a barrier to slow down",
+      "Turn the ignition to the steering-lock position",
+      "Shift to neutral, maintain steering control, and brake to a safe stop",
+      "Pump the accelerator while maintaining speed",
+      "Shift into reverse to slow the vehicle",
     ],
     correctIndex: 1,
     explanation:
-      "If the accelerator sticks, shift to neutral to cut power, steer to safety, and brake to a controlled stop.",
+      "Shift to neutral and bring the vehicle to a controlled stop in a safe place. Turn the engine off after stopping and get help. Never lock the steering while moving.",
   },
   {
     id: "q38",
-    question: "What does a double solid yellow center line mean?",
+    question:
+      "What does a double solid yellow centerline mean for passing?",
     answers: [
-      "Passing is allowed for both directions",
-      "Passing is allowed only from the left lane",
-      "Neither direction may pass",
-      "The road is one-way",
+      "Both directions may cross it to pass",
+      "Only the faster-moving lane may cross it to pass",
+      "Neither direction may cross it to pass",
+      "Passing is allowed whenever no vehicle is visible",
     ],
     correctIndex: 2,
     explanation:
-      "A double solid yellow line means passing is prohibited in both directions.",
+      "Do not cross a double solid yellow centerline to overtake another vehicle. The restriction applies in both directions.",
   },
   {
     id: "q39",
-    question: "How should you position your vehicle when preparing to make a right turn?",
+    question:
+      "From a road with one regular travel lane in each direction, how should you prepare for a right turn?",
     answers: [
-      "Stay in the center of the lane",
-      "Move to the left side of your lane",
-      "Move to the far right of the lane",
-      "Straddle two lanes",
+      "Begin from the left side of your lane",
+      "Swing left before turning right",
+      "Approach as close as practical to the right edge while checking for pedestrians and cyclists",
+      "Straddle the centerline to make room",
     ],
     correctIndex: 2,
     explanation:
-      "Before a right turn, move to the far right portion of the lane to complete the turn safely.",
+      "Signal in advance and approach from an appropriate right-side position. Check for pedestrians and cyclists, and do not swing wide into another lane.",
   },
   {
     id: "q40",
-    question: "What is the primary risk of distracted driving?",
+    question:
+      "What is the primary risk of distracted driving?",
     answers: [
       "Higher fuel consumption",
       "Increased tire wear",
@@ -537,20 +586,22 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q41",
-    question: "When parked facing downhill with a curb, which way should you turn your front wheels?",
+    question:
+      "When parked facing downhill beside a curb, which way should you turn the front wheels?",
     answers: [
       "Straight ahead",
       "Away from the curb",
-      "Into the curb",
-      "Direction does not matter",
+      "Toward the curb",
+      "The direction does not matter if the engine is off",
     ],
     correctIndex: 2,
     explanation:
-      "When parked downhill next to a curb, turn the front wheels into the curb so the vehicle rolls into it if it moves.",
+      "Turn the wheels toward the curb and set the parking brake. The curb helps prevent the vehicle from rolling into traffic if it moves.",
   },
   {
     id: "q42",
-    question: "What does a pennant-shaped sign indicate?",
+    question:
+      "What does a pennant-shaped sign indicate?",
     answers: [
       "A school zone ahead",
       "A no-passing zone",
@@ -563,106 +614,114 @@ export const practiceQuestions: PracticeQuestion[] = [
   },
   {
     id: "q43",
-    question: "In New Jersey, what must a driver do when approaching a stationary emergency vehicle with lights activated on the side of the road?",
+    question:
+      "A stationary vehicle on the shoulder next to your lane has flashing lights. What does New Jersey's Move Over law require?",
     answers: [
-      "Speed up to clear the area quickly",
-      "Slow down and move over a lane if safe to do so",
-      "Continue at normal speed in the right lane",
-      "Stop completely until the vehicle leaves",
+      "Continue at the posted limit without changing lanes",
+      "Move to a nonadjacent lane if safe; otherwise slow below the posted limit to a reasonable speed and be prepared to stop",
+      "Stop in the travel lane in every situation",
+      "Move over only if it is a police vehicle",
     ],
     correctIndex: 1,
     explanation:
-      "New Jersey's Move Over law requires drivers to slow down and change lanes away from stationary emergency or utility vehicles when it is safe to do so.",
+      "Approach with caution and change lanes away when safe and lawful. If that is impossible or unsafe, slow below the posted limit to a speed appropriate for conditions and be ready to stop. The rule is not limited to police vehicles.",
   },
   {
     id: "q44",
-    question: "What is the safest way to drive through a large puddle or flooded section of road?",
+    question:
+      "Floodwater covers the road ahead and you cannot judge its depth. What should you do?",
     answers: [
-      "Drive through at full speed to get past quickly",
-      "Avoid it if possible; if not, drive slowly and test brakes after",
-      "Accelerate halfway through to avoid stalling",
-      "Drive through with high beams on",
+      "Enter slowly and test your brakes afterward",
+      "Turn around safely and use another route",
+      "Follow a larger vehicle through the water",
+      "Drive around a closure barrier if the water looks shallow",
     ],
     correctIndex: 1,
     explanation:
-      "When a flooded section cannot be avoided, drive slowly through it and gently test your brakes afterward to restore normal stopping ability.",
+      "Do not enter floodwater or bypass road-closure barriers. Water can hide a washed-out road and can sweep vehicles away. Find a safe alternative route.",
   },
   {
     id: "q45",
-    question: "What does it mean when white pavement markings are solid?",
+    question:
+      "A single solid white line separates two lanes traveling in the same direction. What does it generally indicate?",
     answers: [
       "Lane changes are encouraged",
-      "Passing is required",
-      "Lane changes should not be made",
-      "The road is about to end",
+      "Passing on the shoulder is permitted",
+      "Changing lanes is discouraged; avoid unnecessary lane changes",
+      "Traffic on the other side is traveling toward you",
     ],
     correctIndex: 2,
     explanation:
-      "Solid white lines indicate that lane changes should not be made in that area.",
+      "A single solid white lane line discourages lane changes. Double solid white lane lines prohibit crossing. Obey any additional signs or lane restrictions.",
   },
   {
     id: "q46",
-    question: "What should you do if you are involved in a minor collision with no injuries?",
+    question:
+      "After a minor collision with no injuries, your vehicle can be moved safely. What should you do?",
     answers: [
-      "Drive away if damage seems small",
-      "Move vehicles safely out of traffic if possible and exchange information",
-      "Leave your car in the road and call police before moving anything",
-      "Only report it if another driver requests it",
+      "Leave without exchanging information if damage seems small",
+      "Move out of traffic if safe, remain at the scene, and exchange information",
+      "Keep the vehicle blocking traffic even when it is safe to move",
+      "Agree not to report it regardless of the circumstances",
     ],
     correctIndex: 1,
     explanation:
-      "In a minor collision, move vehicles out of traffic if possible to prevent further hazards, then exchange information and report as required.",
+      "Prevent another crash by moving to a safe location when possible. Stay at the scene, exchange required information, and notify police or file a report when required.",
   },
   {
     id: "q47",
-    question: "What is the safest way to enter a roundabout?",
+    question:
+      "What should you do before entering a modern roundabout?",
     answers: [
-      "Accelerate to merge ahead of traffic already in the circle",
-      "Yield to vehicles already circulating, then enter when clear",
-      "Stop inside the roundabout to let other cars in",
-      "Treat it like a four-way stop",
+      "Assume entering traffic has priority",
+      "Yield to traffic already circulating and enter when there is a safe gap",
+      "Stop inside the roundabout to invite other vehicles in",
+      "Enter beside a truck even if your lane is not clear",
     ],
     correctIndex: 1,
     explanation:
-      "When entering a roundabout, yield to vehicles already traveling in the circle, then enter when there is a safe gap.",
+      "Slow down and yield to circulating traffic before entering a modern roundabout. Watch for pedestrians at crossings and follow lane signs and markings.",
   },
   {
     id: "q48",
-    question: "What is the minimum age to apply for a New Jersey examination permit?",
+    question:
+      "What is the minimum age for a New Jersey automobile examination permit?",
     answers: [
       "15",
       "15 and a half",
       "16",
       "17",
     ],
-    correctIndex: 2,
+    correctIndex: 3,
     explanation:
-      "In New Jersey, drivers must be at least 16 years old to apply for an examination permit.",
+      "An automobile examination permit begins at age 17. The special learner permit is a separate pathway that can begin at 16 with approved driver training.",
   },
   {
     id: "q49",
-    question: "Under New Jersey GDL rules, what passenger restriction applies to a probationary license holder during the first year?",
+    question:
+      "An NJ probationary driver under 21 is not accompanied by a parent or guardian. What passenger limit applies?",
     answers: [
-      "No passengers allowed at any time",
-      "Only immediate family members may ride during certain hours",
-      "No more than one non-family passenger under 21 unless a parent is present",
-      "Passengers are unrestricted immediately after passing the road test",
+      "No passengers, including the driver's own children",
+      "Unlimited passengers if everyone wears a seat belt",
+      "The driver's dependents plus one additional passenger",
+      "One passenger only, even if the driver has dependent children",
     ],
     correctIndex: 2,
     explanation:
-      "During the first year of a New Jersey probationary license, the holder may not transport more than one passenger under 21 who is not an immediate family member unless supervised by a licensed adult.",
+      "Dependents plus one additional passenger are permitted. The exception requires a parent or guardian in the vehicle; another licensed adult does not satisfy that exception. A dependent can be the driver's child, not a sibling.",
   },
   {
     id: "q50",
-    question: "What should you always do before backing out of a parking space?",
+    question:
+      "Before backing out of a parking space, what should you do?",
     answers: [
-      "Honk twice to warn pedestrians",
-      "Check all mirrors and look over both shoulders for people and vehicles",
-      "Turn on hazard lights and reverse immediately",
-      "Only check the rearview mirror",
+      "Rely only on the backup camera",
+      "Check around the vehicle, use mirrors, and look over your shoulders for people and vehicles",
+      "Begin reversing as soon as the backup lights come on",
+      "Check only the rearview mirror",
     ],
     correctIndex: 1,
     explanation:
-      "Before backing out, check all mirrors and physically look over both shoulders — mirrors alone have blind spots and may miss pedestrians or cyclists.",
+      "Check for pedestrians, cyclists, vehicles, and obstacles before and while backing. Mirrors and cameras help, but do not replace looking around and checking blind spots.",
   },
 ]

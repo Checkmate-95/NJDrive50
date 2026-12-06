@@ -1,666 +1,820 @@
-"use client";
-
-import { useEffect } from "react"
+import type { Metadata } from "next"
+import type { ReactNode } from "react"
 import PracticeTestPanel from "@/src/screens/PracticeTestPanel"
 
-const SITE_URL = "https://njdrive50.com"
-const ROUTE_PATH = "/new-jersey-permit-practice-test"
-const PAGE_URL = `${SITE_URL}${ROUTE_PATH}`
-const LANDING_PAGE_URL = SITE_URL
+const SITE_URL = "https://www.njdrive50.com"
+const PAGE_URL = `${SITE_URL}/practice-test`
+
 const PAGE_TITLE = "Free NJ Permit Practice Test (2026) | NJDrive50"
 
 const PAGE_DESCRIPTION =
-  "Practice the 2026 NJ MVC permit test with 50 free realistic questions, instant explanations, unlimited attempts, and no sign-up. Prepare for your New Jersey permit test with NJDrive50."
+  "Prepare for the NJ MVC permit test with 50 free practice questions, shuffled answers, and instant explanations. Choose a 25- or 50-question round. No sign-up."
+
+const MANUAL_URL =
+  "https://www.nj.gov/mvc/pdf/license/drivermanual.pdf"
+
+const SAMPLE_TEST_URL =
+  "https://www.nj.gov/mvc/license/sample_knowledge_test.htm"
+
+const KNOWLEDGE_TEST_URL =
+  "https://www.nj.gov/mvc/license/knowledgetest.htm"
+
+const LICENSE_URL =
+  "https://www.nj.gov/mvc/license/firstlic.htm"
+
+export const metadata: Metadata = {
+  title: {
+    absolute: PAGE_TITLE,
+  },
+  description: PAGE_DESCRIPTION,
+  alternates: {
+    canonical: PAGE_URL,
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-image-preview": "large",
+    },
+  },
+  openGraph: {
+    type: "website",
+    locale: "en_US",
+    url: PAGE_URL,
+    siteName: "NJDrive50",
+    title: PAGE_TITLE,
+    description: PAGE_DESCRIPTION,
+    images: [
+      {
+        url: `${SITE_URL}/njdrive50Logo6.png`,
+        alt: "NJDrive50",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary",
+    title: PAGE_TITLE,
+    description: PAGE_DESCRIPTION,
+    images: [`${SITE_URL}/njdrive50Logo6.png`],
+  },
+}
 
 const FAQS = [
   {
-    question: "Is this New Jersey permit practice test free?",
+    question:
+      "How many questions are on the New Jersey permit test?",
     answer:
-      "Yes. This page offers a completely free New Jersey permit practice test with 50 questions and no registration required. Choose Part 1 (questions 1–25), Part 2 (questions 26–50), or Full Round (all 50) and start immediately.",
+      "The MVC general knowledge test has 50 questions. You need 40 correct answers, or 80%, to pass. That means you can miss up to 10 questions.",
   },
   {
-    question: "How many questions are on the real NJ permit test?",
+    question: "Is this NJ permit practice test free?",
     answer:
-      "The real New Jersey MVC knowledge test has 50 questions. You need to answer at least 40 correctly — an 80% score — to pass. This practice test mirrors that format exactly.",
+      "Yes. This website practice test is free, including explanations and your final score. No account, email address, or payment is required.",
   },
   {
-    question: "Are the answers shuffled on this practice test?",
+    question: "What practice rounds can I take?",
     answer:
-      "Yes. Every time you start a new session, the four answer choices for each question are randomly shuffled so you practice recognizing the right answer, not memorizing its position.",
+      "Choose Part 1 for the first 25 questions, Part 2 for the second 25, or the full 50-question round. Questions and answer choices are shuffled when a round starts. All rounds use the same 50-question bank.",
   },
   {
-    question: "Is this the official NJ MVC permit test?",
+    question: "Are these the actual MVC exam questions?",
     answer:
-      "No. This is a free study tool based on topics covered in the official New Jersey Driver Manual. It is designed to help you prepare for the real NJ MVC knowledge test, not replace it.",
+      "No. These are independent study questions, not official MVC exam questions. NJDrive50 is not affiliated with the New Jersey Motor Vehicle Commission. Use the official NJ Driver Manual alongside practice.",
   },
   {
-    question: "What is NJDrive50?",
+    question:
+      "Is the NJ DMV test the same as the MVC knowledge test?",
     answer:
-      "NJDrive50 is a free app that helps New Jersey families track supervised driving hours, stay organized during the permit stage, and support progress through the full NJ GDL journey. After you pass your permit test, NJDrive50 is the next step.",
+      "People often search for an NJ DMV practice test, but New Jersey's driver licensing agency is the Motor Vehicle Commission, or MVC. This page covers general car knowledge-test topics.",
   },
   {
-    question: "What score do I need to pass the NJ permit test?",
+    question:
+      "Does passing this practice test guarantee I will pass?",
     answer:
-      "You need to answer at least 40 out of 50 questions correctly — an 80% passing score — on the real New Jersey MVC knowledge test. This practice test uses the same 80% benchmark so you know exactly where you stand.",
+      "No. Your score measures this practice round only. Review the explanations, revisit unfamiliar topics, and study the full manual instead of memorizing answer positions.",
+  },
+  {
+    question:
+      "Can I take the official permit test on this website?",
+    answer:
+      "This website is for practice. Follow the MVC permit and knowledge-test appointment process to take the official exam. Passing a practice round does not issue a learner permit.",
+  },
+  {
+    question: "Is the NJDrive50 driving-log app also free?",
+    answer:
+      "The website practice test is free. Premium features in the NJDrive50 Android driving-log app require a subscription. Visit our app plans page for current availability, prices, and terms.",
   },
 ] as const
 
-function upsertMeta(
-  key: string,
-  content: string,
-  attribute: "name" | "property" = "name",
-) {
-  let element = document.head.querySelector(
-    `meta[${attribute}="${key}"]`,
-  ) as HTMLMetaElement | null
+const TOPICS = [
+  "Road signs and traffic signals",
+  "Speed limits and school areas",
+  "Right-of-way and intersections",
+  "GDL permits and restrictions",
+  "Following distance and wet roads",
+  "Distracted and impaired driving",
+  "School buses and emergency vehicles",
+  "Lane changes and highway driving",
+  "Parking and backing safely",
+] as const
 
-  if (!element) {
-    element = document.createElement("meta")
-    element.setAttribute(attribute, key)
-    element.setAttribute("data-seo-managed", "true")
-    document.head.appendChild(element)
-  }
+const STUDY_STEPS = [
+  {
+    title: "Start with the manual",
+    text:
+      "Read the official NJ Driver Manual. Learn the rules, examples, signs, and exceptions before relying on a practice score.",
+  },
+  {
+    title: "Choose your round",
+    text:
+      "Start with a 25-question round or take all 50 questions. Work at your own pace and read every question carefully.",
+  },
+  {
+    title: "Learn from each answer",
+    text:
+      "Read the explanation after submitting an answer. Use mistakes to identify the rules you need to study again.",
+  },
+  {
+    title: "Review before test day",
+    text:
+      "Return to unfamiliar chapters and try another round. Repeated questions are useful for review but do not cover the entire exam.",
+  },
+] as const
 
-  element.setAttribute("content", content)
+const SAMPLE_QUESTIONS = [
+  {
+    question:
+      "What should you do at a flashing red traffic signal?",
+    answer:
+      "Come to a complete stop and proceed when safe.",
+    explanation:
+      "Treat a flashing red signal like a stop sign. Check the intersection and yield as required before continuing.",
+  },
+  {
+    question:
+      "What does a red, eight-sided road sign mean?",
+    answer: "Stop.",
+    explanation:
+      "An octagonal red sign is a stop sign. Make a complete stop rather than rolling through the intersection.",
+  },
+  {
+    question:
+      "Which headlights should you use when driving in fog?",
+    answer: "Low beams.",
+    explanation:
+      "High beams can reflect back through fog and increase glare. Reduce your speed and use low beams.",
+  },
+  {
+    question:
+      "When parking downhill beside a curb, which way should the front wheels face?",
+    answer: "Toward the curb.",
+    explanation:
+      "Turning the wheels into the curb helps keep the vehicle from rolling into the roadway if it moves. Set the parking brake as well.",
+  },
+] as const
+
+const structuredData = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": `${SITE_URL}#organization`,
+      name: "NJDrive50",
+      legalName: "Organic Brands LLC",
+      url: SITE_URL,
+    },
+    {
+      "@type": "WebPage",
+      "@id": `${PAGE_URL}#webpage`,
+      url: PAGE_URL,
+      name: PAGE_TITLE,
+      description: PAGE_DESCRIPTION,
+      dateModified: "2026-12-06",
+      inLanguage: "en-US",
+      isAccessibleForFree: true,
+      publisher: {
+        "@id": `${SITE_URL}#organization`,
+      },
+      breadcrumb: {
+        "@id": `${PAGE_URL}#breadcrumb`,
+      },
+      mainEntity: {
+        "@id": `${PAGE_URL}#quiz`,
+      },
+    },
+    {
+      "@type": "Quiz",
+      "@id": `${PAGE_URL}#quiz`,
+      name: "Free NJ Permit Practice Test",
+      url: PAGE_URL,
+      description: PAGE_DESCRIPTION,
+      inLanguage: "en-US",
+      isAccessibleForFree: true,
+      learningResourceType: "Practice test",
+      about: {
+        "@type": "Thing",
+        name: "New Jersey MVC knowledge test preparation",
+      },
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": `${PAGE_URL}#breadcrumb`,
+      itemListElement: [
+        {
+          "@type": "ListItem",
+          position: 1,
+          name: "NJDrive50",
+          item: `${SITE_URL}/`,
+        },
+        {
+          "@type": "ListItem",
+          position: 2,
+          name: "NJ Permit Practice Test",
+          item: PAGE_URL,
+        },
+      ],
+    },
+  ],
 }
 
-function upsertLink(rel: string, href: string) {
-  let element = document.head.querySelector(
-    `link[rel="${rel}"][data-seo-managed="true"]`,
-  ) as HTMLLinkElement | null
+const primaryButton =
+  "inline-flex min-h-12 items-center justify-center rounded-xl bg-[#08194A] px-5 py-3 text-center text-sm font-bold text-white transition hover:bg-[#172e69] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#08194A] focus-visible:ring-offset-2"
 
-  if (!element) {
-    element = document.createElement("link")
-    element.setAttribute("rel", rel)
-    element.setAttribute("data-seo-managed", "true")
-    document.head.appendChild(element)
-  }
+const goldButton =
+  "inline-flex min-h-12 items-center justify-center rounded-xl bg-[#f9c80e] px-5 py-3 text-center text-sm font-bold text-[#08194A] transition hover:bg-[#ffdb4d] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#08194A] focus-visible:ring-offset-2"
 
-  element.setAttribute("href", href)
-}
+const textLink =
+  "font-bold underline underline-offset-4 hover:decoration-[#f9c80e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#08194A]"
 
-function upsertJsonLd(id: string, data: Record<string, unknown>) {
-  let element = document.head.querySelector(
-    `script[data-seo-id="${id}"]`,
-  ) as HTMLScriptElement | null
+function SectionCard({
+  id,
+  title,
+  children,
+}: {
+  id: string
+  title: string
+  children: ReactNode
+}) {
+  return (
+    <section
+      id={id}
+      aria-labelledby={`${id}-title`}
+      className="scroll-mt-6 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7 lg:p-8"
+    >
+      <h2
+        id={`${id}-title`}
+        className="text-2xl font-black leading-tight tracking-tight text-[#08194A]"
+      >
+        {title}
+      </h2>
 
-  if (!element) {
-    element = document.createElement("script")
-    element.type = "application/ld+json"
-    element.setAttribute("data-seo-id", id)
-    element.setAttribute("data-seo-managed", "true")
-    document.head.appendChild(element)
-  }
-
-  element.textContent = JSON.stringify(data)
+      <div className="mt-4">{children}</div>
+    </section>
+  )
 }
 
 export default function PublicPracticeTestPage() {
-  useEffect(() => {
-    const previousTitle = document.title
-
-    const previousDescriptionTag = document.head.querySelector(
-      'meta[name="description"]',
-    ) as HTMLMetaElement | null
-    const previousDescription = previousDescriptionTag?.getAttribute("content") ?? null
-
-    document.title = PAGE_TITLE
-
-    upsertMeta("description", PAGE_DESCRIPTION)
-    upsertMeta("robots", "index, follow")
-    upsertLink("canonical", PAGE_URL)
-
-    upsertMeta("og:type", "website", "property")
-    upsertMeta("og:title", PAGE_TITLE, "property")
-    upsertMeta("og:description", PAGE_DESCRIPTION, "property")
-    upsertMeta("og:url", PAGE_URL, "property")
-    upsertMeta("og:site_name", "NJDrive50", "property")
-    upsertMeta("og:image", `${SITE_URL}/og-practice-test.png`, "property")
-    upsertMeta("og:image:width", "1200", "property")
-    upsertMeta("og:image:height", "630", "property")
-
-    upsertMeta("twitter:card", "summary_large_image")
-    upsertMeta("twitter:title", PAGE_TITLE)
-    upsertMeta("twitter:description", PAGE_DESCRIPTION)
-    upsertMeta("twitter:url", PAGE_URL)
-    upsertMeta("twitter:image", `${SITE_URL}/og-practice-test.png`)
-
-    upsertJsonLd("public-practice-test-webpage", {
-      "@context": "https://schema.org",
-      "@graph": [
-        {
-          "@type": "WebPage",
-          "@id": `${PAGE_URL}#webpage`,
-          url: PAGE_URL,
-          name: PAGE_TITLE,
-          description: PAGE_DESCRIPTION,
-          dateModified: "2026-06-21",
-          inLanguage: "en-US",
-          isPartOf: { "@id": `${SITE_URL}/#website` },
-          breadcrumb: {
-            "@type": "BreadcrumbList",
-            itemListElement: [
-              {
-                "@type": "ListItem",
-                position: 1,
-                name: "NJDrive50",
-                item: `${SITE_URL}/`,
-              },
-              {
-                "@type": "ListItem",
-                position: 2,
-                name: "NJ Permit Practice Test",
-                item: PAGE_URL,
-              },
-            ],
-          },
-          about: [
-            { "@type": "Thing", name: "New Jersey permit practice test" },
-            { "@type": "Thing", name: "New Jersey MVC knowledge test" },
-            { "@type": "Thing", name: "New Jersey GDL" },
-            { "@type": "Thing", name: "Supervised driving hours" },
-          ],
-        },
-        {
-          "@type": "WebSite",
-          "@id": `${SITE_URL}/#website`,
-          url: `${SITE_URL}/`,
-          name: "NJDrive50",
-          publisher: { "@id": `${SITE_URL}/#organization` },
-        },
-        {
-          "@type": "Organization",
-          "@id": `${SITE_URL}/#organization`,
-          name: "NJDrive50",
-          url: `${SITE_URL}/`,
-          logo: {
-            "@type": "ImageObject",
-            url: `${SITE_URL}/logo.png`,
-          },
-        },
-        {
-          "@type": "SoftwareApplication",
-          "@id": `${SITE_URL}/#software`,
-          name: "NJDrive50",
-          applicationCategory: "EducationalApplication",
-          operatingSystem: "iOS, Android, Web",
-          url: `${SITE_URL}/`,
-          description:
-            "NJDrive50 helps New Jersey families track supervised driving hours, stay organized during the permit stage, and support progress through the full NJ GDL journey.",
-          offers: {
-            "@type": "Offer",
-            price: "0",
-            priceCurrency: "USD",
-          },
-          publisher: { "@id": `${SITE_URL}/#organization` },
-        },
-        {
-          "@type": "Quiz",
-          "@id": `${PAGE_URL}#quiz`,
-          name: "Free New Jersey Permit Practice Test",
-          description:
-            "A 50-question free New Jersey permit practice test based on the NJ Driver Manual, with shuffled answers and instant explanations.",
-          url: PAGE_URL,
-          educationalLevel: "beginner",
-          about: { "@type": "Thing", name: "New Jersey MVC knowledge test" },
-          provider: { "@id": `${SITE_URL}/#organization` },
-        },
-        {
-          "@type": "FAQPage",
-          "@id": `${PAGE_URL}#faq`,
-          mainEntity: FAQS.map((item) => ({
-            "@type": "Question",
-            name: item.question,
-            acceptedAnswer: {
-              "@type": "Answer",
-              text: item.answer,
-            },
-          })),
-        },
-      ],
-    })
-
-    return () => {
-      document.title = previousTitle
-
-      const managedNodes = document.head.querySelectorAll('[data-seo-managed="true"]')
-      managedNodes.forEach((node) => node.remove())
-
-      if (previousDescription !== null) {
-        let descriptionTag = document.head.querySelector(
-          'meta[name="description"]',
-        ) as HTMLMetaElement | null
-
-        if (!descriptionTag) {
-          descriptionTag = document.createElement("meta")
-          descriptionTag.setAttribute("name", "description")
-          document.head.appendChild(descriptionTag)
-        }
-
-        descriptionTag.setAttribute("content", previousDescription)
-      }
-    }
-  }, [])
-
   return (
-    <div className="min-h-screen bg-[#08194A] px-4 pt-0 pb-6 text-[#08194A]">
+    <div className="min-h-screen bg-[#f4f6fb] text-[#08194A]">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(structuredData).replace(
+            /</g,
+            "\\u003c",
+          ),
+        }}
+      />
+
       <a
         href="#practice-test"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-3 focus:text-sm focus:font-bold focus:text-[#08194A] focus:shadow-lg"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-xl focus:bg-white focus:p-4 focus:font-bold"
       >
         Skip to practice test
       </a>
 
-      <main
-        className="mx-auto w-full max-w-md px-0 sm:max-w-2xl lg:max-w-[1500px] lg:px-4"
-        aria-label="Free New Jersey permit practice test"
-      >
-        {/* ── Compact header (kept short so the quiz is visible without scrolling) ── */}
-        <section
-          className="mt-3 overflow-hidden rounded-[28px] border border-[#0A1E5E]/15 bg-white shadow-[0_18px_40px_rgba(0,0,0,0.14)]"
-          aria-labelledby="practice-page-title"
-        >
-          <div className="h-1.5 w-full bg-gradient-to-r from-[#f9c80e] via-[#ffe27a] to-[#08194A]" />
-
-          <div className="p-4 sm:p-5 lg:p-6">
-            <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-              <div className="min-w-0">
-                <p className="text-xs uppercase tracking-[0.18em] text-[#08194A]/55">
-                  NJ Permit Practice Test · 2026
-                </p>
-
-                <p className="mt-1 text-xs font-semibold text-[#08194A]/45">
-                  By NJDrive50
-                </p>
-
-                <h1
-                  id="practice-page-title"
-                  className="mt-1 text-2xl font-black leading-tight text-[#08194A] lg:text-3xl"
-                >
-                  Free NJ Permit Practice Test (2026)
-                </h1>
-
-                {/*
-                  Subtitle rewritten to lead with a benefit ("get comfortable before test day")
-                  rather than a list of features. Still naturally includes: 50 questions,
-                  NJ MVC, shuffled answers, instant explanations, unlimited attempts,
-                  no sign-up, and 80% passing score — without stacking them as keyword clauses.
-                */}
-                <p className="mt-2 text-sm leading-relaxed text-[#08194A]/72 lg:max-w-2xl">
-                  Take as many attempts as you need with 50 NJ MVC-style
-                  questions, shuffled answers, and instant explanations after
-                  each one. No sign-up — just practice until you can hit the
-                  80% passing score.
-                </p>
-              </div>
-
-              <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:w-auto lg:shrink-0 lg:grid-cols-2">
+      <header className="bg-[#08194A] text-white">
+        <div className="mx-auto max-w-7xl px-4 pb-12 pt-5 sm:px-6 lg:px-8">
+          <nav
+            aria-label="Breadcrumb"
+            className="text-xs text-slate-300"
+          >
+            <ol className="flex flex-wrap items-center gap-2">
+              <li>
                 <a
-                  href="#practice-test"
-                  className="flex w-full items-center justify-center whitespace-nowrap rounded-xl bg-[#08194A] px-5 py-3 text-sm font-bold text-white shadow-[0_14px_28px_rgba(8,25,74,0.18)] transition hover:-translate-y-[1px] hover:bg-[#0A1E5E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#08194A] focus-visible:ring-offset-2"
+                  href="/"
+                  className="font-bold underline underline-offset-4"
                 >
-                  Start Practice Test
+                  NJDrive50
                 </a>
+              </li>
+              <li aria-hidden="true">/</li>
+              <li aria-current="page">
+                Permit practice test
+              </li>
+            </ol>
+          </nav>
 
-                <a
-                  href={LANDING_PAGE_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex w-full items-center justify-center whitespace-nowrap rounded-xl bg-[#f9c80e] px-5 py-3 text-sm font-bold text-[#08194A] shadow-[0_12px_26px_rgba(249,200,14,0.20)] transition hover:-translate-y-[1px] hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f9c80e] focus-visible:ring-offset-2"
-                >
-                  Get NJDrive50
-                </a>
-              </div>
-            </div>
-          </div>
-        </section>
+          <div className="mt-6 grid items-center gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#f9c80e]">
+                New Jersey permit preparation
+              </p>
 
-        {/* ── Practice test panel — right at the top, no scrolling required ── */}
-        <section
-          id="practice-test"
-          tabIndex={-1}
-          aria-label="New Jersey permit practice quiz"
-          className="mt-3 scroll-mt-6"
-        >
-          <PracticeTestPanel />
-        </section>
+              <h1 className="mt-3 max-w-3xl text-3xl font-black leading-tight tracking-tight sm:text-4xl lg:text-5xl">
+                Free NJ Permit Practice Test{" "}
+                <span className="text-[#f9c80e]">
+                  (2026)
+                </span>
+              </h1>
 
-        {/* ── Quick facts + topics (moved below the quiz) ─────────────────── */}
-        <section
-          className="mt-3 overflow-hidden rounded-[28px] border border-[#0A1E5E]/15 bg-white shadow-[0_18px_40px_rgba(0,0,0,0.14)]"
-          aria-labelledby="test-details-title"
-        >
-          <div className="h-1.5 w-full bg-gradient-to-r from-[#08194A] via-[#f9c80e] to-[#ffe27a]" />
+              <p className="mt-4 max-w-2xl text-sm leading-7 text-slate-200 sm:text-base">
+                <span className="font-bold text-white">
+                  Build confidence before test day.
+                </span>{" "}
+                Practice with 50 free NJ-focused questions,
+                instant explanations, and 25- or 50-question
+                rounds. Understand the rules and discover what
+                you need to review before your MVC knowledge
+                test.
+              </p>
 
-          <div className="p-5 sm:p-6 lg:p-10">
-            <h2 id="test-details-title" className="sr-only">
-              Practice test details
-            </h2>
-
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              {[
-                { stat: "50", label: "Questions" },
-                { stat: "80%", label: "To Pass" },
-                { stat: "Shuffled", label: "Each Attempt" },
-                { stat: "Free", label: "No Sign-Up" },
-              ].map(({ stat, label }) => (
-                <div
-                  key={label}
-                  className="rounded-2xl border border-[#08194A]/10 bg-[#F7F9FC] p-3 text-center"
-                >
-                  <p className="text-lg font-black text-[#08194A]">{stat}</p>
-                  <p className="mt-1 text-xs font-semibold uppercase tracking-[0.12em] text-[#08194A]/55">
-                    {label}
-                  </p>
-                </div>
-              ))}
-            </div>
-
-            <p className="mt-4 text-sm leading-relaxed text-[#08194A]/72 lg:max-w-3xl">
-              This test is based on the{" "}
-              <a
-                href="https://www.nj.gov/mvc/vehicles/manuals.htm"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-semibold text-[#08194A] underline underline-offset-2"
-              >
-                NJ Driver Manual
-              </a>{" "}
-              and mirrors the format of the real{" "}
-              <a
-                href="https://www.nj.gov/mvc/license/knowledgetest.htm"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-semibold text-[#08194A] underline underline-offset-2"
-              >
-                NJ MVC knowledge test
-              </a>
-              .
-            </p>
-
-            <div className="mt-4 rounded-2xl border border-[#08194A]/10 bg-[#F4F6FA] p-4 lg:p-5">
-              <h3 className="text-sm font-bold text-[#08194A]">
-                What this NJ permit practice test covers
-              </h3>
-              <ul className="mt-3 grid grid-cols-1 gap-1.5 text-sm text-[#08194A]/78 sm:grid-cols-2 lg:grid-cols-3">
-                {[
-                  "Road signs and pavement markings",
-                  "NJ speed limits and school zones",
-                  "Right-of-way and yielding rules",
-                  "GDL restrictions for new drivers",
-                  "Safe following distance",
-                  "Distracted and impaired driving",
-                  "Emergency vehicle rules",
-                  "NJ Move Over law",
-                  "Roundabouts and lane changes",
-                  "BAC limits and DUI laws",
-                ].map((topic) => (
-                  <li key={topic} className="flex items-start gap-2">
-                    <span className="mt-0.5 text-[#f9c80e]" aria-hidden="true">
-                      ✓
-                    </span>
-                    {topic}
-                  </li>
-                ))}
+              <ul className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-xs font-bold text-slate-200 sm:text-sm">
+                <li>No sign-up</li>
+                <li>25- or 50-question rounds</li>
+                <li>Free results and explanations</li>
               </ul>
             </div>
+
+            <div className="flex flex-col gap-3">
+              <a
+                href="#practice-test"
+                className={goldButton}
+              >
+                Start the free practice test
+              </a>
+
+              <a
+                href="/pricing"
+                className="inline-flex min-h-12 items-center justify-center rounded-xl border border-white/30 px-5 py-3 text-sm font-bold transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                Explore the NJDrive50 app
+              </a>
+
+              <p className="text-center text-xs leading-5 text-slate-300">
+                Practice for your permit. Plan for the driving
+                ahead.
+              </p>
+            </div>
           </div>
-        </section>
 
-        {/* ── How it works ──────────────────────────────────────────────────── */}
-        <section
-          className="mt-3 overflow-hidden rounded-[28px] border border-[#0A1E5E]/15 bg-white shadow-[0_18px_40px_rgba(0,0,0,0.14)]"
-          aria-labelledby="how-it-works-title"
-        >
-          <div className="h-1.5 w-full bg-gradient-to-r from-[#08194A] via-[#f9c80e] to-[#ffe27a]" />
-
-          <div className="p-5 sm:p-6 lg:p-10">
-            <p className="text-xs uppercase tracking-[0.18em] text-[#08194A]/55">
-              How this practice test works
-            </p>
-
-            <h2
-              id="how-it-works-title"
-              className="mt-2 text-2xl font-black leading-tight text-[#08194A]"
+          <nav
+            aria-label="On this page"
+            className="mt-6 flex flex-wrap gap-x-5 gap-y-3 text-xs font-semibold text-slate-200"
+          >
+            <a
+              href="#test-facts"
+              className="underline underline-offset-4"
             >
-              Built to match the real NJ MVC exam
-            </h2>
+              Test facts
+            </a>
+            <a
+              href="#sample-questions"
+              className="underline underline-offset-4"
+            >
+              Sample questions
+            </a>
+            <a
+              href="#study-plan"
+              className="underline underline-offset-4"
+            >
+              Study plan
+            </a>
+            <a
+              href="#common-questions"
+              className="underline underline-offset-4"
+            >
+              Common questions
+            </a>
+          </nav>
+        </div>
+      </header>
 
-            <p className="mt-3 text-sm leading-relaxed text-[#08194A]/72 lg:max-w-3xl">
-              The real New Jersey MVC knowledge test has 50 questions and requires
-              an 80% passing score — 40 correct answers. This practice test uses
-              the same format so your results reflect your real readiness.
-            </p>
+      <main className="mx-auto max-w-7xl px-4 pb-10 sm:px-6 lg:px-8">
+        <div className="relative -mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_320px]">
+          <section
+            id="practice-test"
+            tabIndex={-1}
+            aria-label="New Jersey permit practice quiz"
+            className="min-w-0 scroll-mt-6 outline-none [&>div]:max-w-none [&>div]:px-0 [&>div]:pb-0 [&>div]:pt-0"
+          >
+            <PracticeTestPanel />
+          </section>
 
-            <ol className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
-              {[
-                {
-                  step: "1",
-                  title: "Choose your round",
-                  desc: "Pick Part 1 (questions 1–25), Part 2 (questions 26–50), or Full Round (all 50). Each session takes 5–15 minutes.",
-                },
-                {
-                  step: "2",
-                  title: "Answer each question",
-                  desc: "Answers are shuffled every attempt so you learn to recognize the right answer, not its position on the screen.",
-                },
-                {
-                  step: "3",
-                  title: "See your explanation",
-                  desc: "After each answer you get an instant explanation so you understand why — not just what — the correct answer is.",
-                },
-                {
-                  step: "4",
-                  title: "Check your score",
-                  desc: "Your final score shows you whether you are in passing range (80%+) or need more practice before your MVC appointment.",
-                },
-              ].map(({ step, title, desc }) => (
-                <li
-                  key={step}
-                  className="flex gap-4 rounded-2xl border border-[#08194A]/10 bg-[#F7F9FC] p-4"
-                >
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#08194A] text-sm font-black text-[#f9c80e]">
-                    {step}
-                  </div>
-                  <div>
-                    <p className="text-sm font-bold text-[#08194A]">{title}</p>
-                    <p className="mt-1 text-sm leading-relaxed text-[#08194A]/70">
-                      {desc}
-                    </p>
-                  </div>
-                </li>
-              ))}
-            </ol>
-          </div>
-        </section>
+          <aside
+            aria-label="NJDrive50 app and driving resources"
+            className="space-y-5"
+          >
+            <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
+              <div className="h-1.5 bg-[#f9c80e]" />
 
-        {/* ── NJDrive50 CTA ─────────────────────────────────────────────────── */}
-        <section
-          className="mt-3 overflow-hidden rounded-[28px] border border-[#0A1E5E]/15 bg-white shadow-[0_18px_40px_rgba(0,0,0,0.14)]"
-          aria-labelledby="beyond-quiz-title"
-        >
-          <div className="h-1.5 w-full bg-gradient-to-r from-[#f9c80e] via-[#ffe27a] to-[#08194A]" />
-
-          <div className="p-5 sm:p-6 lg:p-10">
-            <div className="lg:grid lg:grid-cols-2 lg:gap-8">
-              <div>
-                {/*
-                  Eyebrow rewritten to pose the question the visitor is actually
-                  asking themselves right after passing — sets up the emotional
-                  transition before the headline answers it.
-                */}
-                <p className="text-xs uppercase tracking-[0.18em] text-[#08194A]/55">
-                  You passed the permit test. Now what?
+              <div className="p-6">
+                <p className="text-xs font-bold uppercase tracking-widest text-slate-500">
+                  Meet your next step
                 </p>
 
-                {/*
-                  Headline changed from "just the beginning" (abstract) to naming
-                  the real timeframe (one day vs. six months). This is the
-                  emotional contrast that makes the next section feel necessary
-                  rather than promotional.
-                */}
-                <h2
-                  id="beyond-quiz-title"
-                  className="mt-2 text-2xl font-black leading-tight text-[#08194A]"
-                >
-                  The permit test takes a day. The next six months take work.
+                <h2 className="mt-2 text-2xl font-black leading-tight">
+                  Turn practice drives into progress.
                 </h2>
 
-                {/*
-                  Body copy restructured to introduce the problem (tracking 50
-                  hours of supervised driving accurately over 6 months) before
-                  naming NJDrive50 as the solution — and corrects the previous
-                  "6 supervised hours" error to the actual NJ MVC requirement
-                  of 50 hours, including 10 at night, confirmed via NJ MVC's
-                  own Certification of Supervised Driving requirements.
-                */}
-                <p className="mt-3 text-sm leading-relaxed text-[#08194A]/72">
-                  New Jersey requires 50 hours of supervised driving, including
-                  10 hours at night, over a 6-month period before your teen
-                  can apply for a probationary license. Most families end up
-                  guessing at hours from memory or juggling a paper log that
-                  gets lost. NJDrive50 was built to solve exactly that.
+                <p className="mt-3 text-sm leading-6 text-slate-600">
+                  The NJDrive50 Android app helps New Jersey
+                  families organize supervised driving after
+                  the permit.
                 </p>
 
-                <div className="mt-4 space-y-2 text-sm">
-                  {[
-                    "Log each supervised drive in seconds — date, time, conditions, and notes.",
-                    "See progress toward the 50-hour and 10-hour nighttime requirements at a glance.",
-                    "Keep parents and teens working from the same numbers, no spreadsheets needed.",
-                    "Get reminded before the 6-month clock runs out on the road test window.",
-                  ].map((point) => (
-                    <div
-                      key={point}
-                      className="flex items-start gap-3 rounded-xl border border-[#08194A]/10 bg-[#F7F9FC] px-3 py-2.5"
-                    >
-                      <span className="mt-0.5 shrink-0 text-[#f9c80e]" aria-hidden="true">
-                        ✓
-                      </span>
-                      <p className="text-[#08194A]/80">{point}</p>
-                    </div>
-                  ))}
+                <ul className="mt-5 space-y-2 text-sm font-semibold">
+                  <li className="rounded-xl bg-slate-50 p-3">
+                    Track progress toward your 50 supervised driving hours
+                  </li>
+                  <li className="rounded-xl bg-slate-50 p-3">
+                    See day and night driving totals
+                  </li>
+                  <li className="rounded-xl bg-slate-50 p-3">
+                    Keep your permit milestones organized
+                  </li>
+                </ul>
+
+                <a
+                  href="/pricing"
+                  className={`${goldButton} mt-5 w-full`}
+                >
+                  Explore NJDrive50 app plans
+                </a>
+
+                <p className="mt-3 text-xs leading-5 text-slate-500">
+                  Premium app features require a subscription.
+                  See plans for current availability and
+                  terms. This website practice test stays
+                  free.
+                </p>
+              </div>
+            </section>
+
+            <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
+              <h2 className="text-base font-bold">
+                Official study resources
+              </h2>
+
+              <ul className="mt-4 space-y-3 text-sm">
+                <li>
+                  <a
+                    href={MANUAL_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={textLink}
+                  >
+                    NJ Driver Manual
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href={SAMPLE_TEST_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={textLink}
+                  >
+                    MVC sample knowledge test
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href={KNOWLEDGE_TEST_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={textLink}
+                  >
+                    Official knowledge-test information
+                  </a>
+                </li>
+              </ul>
+            </section>
+          </aside>
+        </div>
+
+        <div className="mt-6 space-y-6">
+          <SectionCard
+            id="test-facts"
+            title="The NJ permit test at a glance"
+          >
+            <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              {[
+                ["MVC knowledge test", "50 questions"],
+                ["Correct answers to pass", "40 out of 50"],
+                ["Passing percentage", "80%"],
+                ["Questions you can miss", "10"],
+              ].map(([label, value]) => (
+                <div
+                  key={label}
+                  className="rounded-2xl bg-slate-50 p-4"
+                >
+                  <dt className="text-xs leading-5 text-slate-600">
+                    {label}
+                  </dt>
+                  <dd className="mt-1 text-lg font-black sm:text-xl">
+                    {value}
+                  </dd>
                 </div>
+              ))}
+            </dl>
+
+            <p className="mt-4 text-sm leading-7 text-slate-600">
+              The MVC publishes these figures with its{" "}
+              <a
+                href={SAMPLE_TEST_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={textLink}
+              >
+                official sample knowledge test
+              </a>
+              . Our full practice round has 50 questions.
+              In a shorter 25-question round, 20 correct
+              answers reaches the same 80% practice target.
+            </p>
+
+            <h3 className="mt-6 text-base font-bold">
+              Topics to review
+            </h3>
+
+            <ul className="mt-3 grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-3">
+              {TOPICS.map((topic) => (
+                <li
+                  key={topic}
+                  className="rounded-xl border border-slate-200 px-4 py-3 text-slate-700"
+                >
+                  {topic}
+                </li>
+              ))}
+            </ul>
+
+            <p className="mt-4 text-xs leading-6 text-slate-500">
+              This practice bank covers selected topics.
+              Study the complete manual for the full rules
+              and exceptions.
+            </p>
+          </SectionCard>
+
+          <div className="grid items-start gap-6 lg:grid-cols-2">
+            <SectionCard
+              id="sample-questions"
+              title="NJ permit practice questions and answers"
+            >
+              <p className="text-sm leading-7 text-slate-600">
+                Use these study examples before or after your
+                round. Open a question to see the answer and
+                explanation.
+              </p>
+
+              <div className="mt-4 space-y-3">
+                {SAMPLE_QUESTIONS.map((item) => (
+                  <details
+                    key={item.question}
+                    className="rounded-2xl border border-slate-200 p-4"
+                  >
+                    <summary className="cursor-pointer text-sm font-bold leading-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#08194A]">
+                      {item.question}
+                    </summary>
+
+                    <p className="mt-3 text-sm font-bold">
+                      Answer: {item.answer}
+                    </p>
+
+                    <p className="mt-2 text-sm leading-6 text-slate-600">
+                      {item.explanation}
+                    </p>
+                  </details>
+                ))}
               </div>
 
-              <div className="mt-5 lg:mt-0">
-                <div className="overflow-hidden rounded-2xl bg-[#08194A] shadow-[0_14px_28px_rgba(8,25,74,0.20)]">
-                  <div className="h-1 w-full bg-gradient-to-r from-[#f9c80e] via-white/50 to-[#0A1E5E]" />
-                  <div className="p-4">
-                    <p className="text-sm font-bold text-white">
-                      NJDrive50 is free — no subscription, no hidden fees.
-                    </p>
-                    <p className="mt-1 text-sm leading-relaxed text-white/75">
-                      Used by NJ families to track every supervised drive from
-                      permit to probationary license.
-                    </p>
-                    {/*
-                      CTA changed from brand-name-only ("Start NJDrive50 Free")
-                      to an outcome-focused action, matching the request to
-                      describe what the user gets, not just the product name.
-                    */}
-                    <a
-                      href={LANDING_PAGE_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-4 flex w-full items-center justify-center rounded-xl bg-[#f9c80e] py-3 text-sm font-bold text-[#08194A] shadow-[0_12px_26px_rgba(249,200,14,0.22)] transition hover:-translate-y-[1px] hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f9c80e] focus-visible:ring-offset-2 focus-visible:ring-offset-[#08194A]"
+              <a
+                href={MANUAL_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`${textLink} mt-5 inline-block text-sm`}
+              >
+                Study the complete NJ Driver Manual →
+              </a>
+            </SectionCard>
+
+            <SectionCard
+              id="study-plan"
+              title="A practical way to prepare for test day"
+            >
+              <ol className="space-y-5">
+                {STUDY_STEPS.map((step, index) => (
+                  <li
+                    key={step.title}
+                    className="flex gap-3"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#08194A] text-xs font-bold text-[#f9c80e]"
                     >
-                      Start Tracking Driving Hours Free
-                    </a>
+                      {index + 1}
+                    </span>
+
+                    <div>
+                      <h3 className="text-sm font-bold">
+                        {step.title}
+                      </h3>
+                      <p className="mt-1 text-sm leading-7 text-slate-600">
+                        {step.text}
+                      </p>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+
+              <div className="mt-6 rounded-2xl bg-slate-50 p-4">
+                <h3 className="text-sm font-bold">
+                  Make the explanation part of your practice.
+                </h3>
+                <p className="mt-2 text-sm leading-6 text-slate-600">
+                  Understanding a rule helps you apply it when
+                  a question is worded differently and when
+                  you begin driving.
+                </p>
+              </div>
+            </SectionCard>
+          </div>
+
+          <section
+            aria-labelledby="after-permit-title"
+            className="overflow-hidden rounded-3xl bg-[#08194A] p-6 text-white sm:p-8 lg:p-10"
+          >
+            <div className="grid items-center gap-7 lg:grid-cols-[minmax(0,1fr)_300px]">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-widest text-[#f9c80e]">
+                  Beyond the knowledge test
+                </p>
+
+                <h2
+                  id="after-permit-title"
+                  className="mt-3 text-2xl font-black leading-tight sm:text-3xl"
+                >
+                  Your permit is the beginning.
+                  <br />
+                  Build good driving habits next.
+                </h2>
+
+                <p className="mt-4 max-w-2xl text-sm leading-7 text-slate-200">
+                  For under-21 drivers with applicable permits
+                  issued on or after February 1, 2025,
+                  New Jersey requires 50 supervised practice
+                  hours, including 10 during darkness.
+                  NJDrive50 helps families organize their
+                  logs and see their progress.
+                </p>
+
+                <p className="mt-3 max-w-2xl text-xs leading-6 text-slate-300">
+                  The six-month supervised practice period is
+                  a minimum waiting period. MVC requires its
+                  BA-CSD certification form at licensure;
+                  an app log does not replace that form.
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-white/15 bg-white/5 p-5">
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <p className="text-4xl font-black text-[#f9c80e]">
+                      50
+                    </p>
+                    <p className="mt-1 text-xs text-slate-200">
+                      supervised hours
+                    </p>
+                  </div>
+
+                  <div>
+                    <p className="text-4xl font-black text-[#f9c80e]">
+                      10
+                    </p>
+                    <p className="mt-1 text-xs text-slate-200">
+                      included in darkness
+                    </p>
                   </div>
                 </div>
 
-                <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <a
-                    href="#practice-test"
-                    className="flex w-full items-center justify-center rounded-xl border-2 border-[#08194A]/10 bg-[#F7F9FC] px-4 py-3 text-sm font-bold text-[#08194A] transition hover:border-[#08194A]/25 hover:bg-[#eef0f5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#08194A] focus-visible:ring-offset-2"
-                  >
-                    Take Another Practice Round
-                  </a>
+                <a
+                  href="/pricing"
+                  className={`${goldButton} mt-5 w-full`}
+                >
+                  Discover NJDrive50
+                </a>
 
-                  {/*
-                    Second CTA changed from generic "Explore NJDrive50" to a
-                    concrete action, per the request to focus on outcomes
-                    rather than the brand name alone.
-                  */}
-                  <a
-                    href={LANDING_PAGE_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex w-full items-center justify-center rounded-xl bg-[#f9c80e] px-4 py-3 text-sm font-bold text-[#08194A] shadow-[0_12px_26px_rgba(249,200,14,0.18)] transition hover:-translate-y-[1px] hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f9c80e] focus-visible:ring-offset-2"
-                  >
-                    Track Your Driving Hours
-                  </a>
-                </div>
+                <a
+                  href={LICENSE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-4 block text-center text-xs font-semibold underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                >
+                  Read the official MVC licensing steps
+                </a>
               </div>
             </div>
+          </section>
 
-            <p className="mt-4 text-xs leading-relaxed text-[#08194A]/50">
-              This page is a free New Jersey permit practice resource for study
-              support only and does not replace the{" "}
-              <a
-                href="https://www.nj.gov/mvc/vehicles/manuals.htm"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline underline-offset-2"
-              >
-                official New Jersey Driver Manual
-              </a>
-              .
-            </p>
-          </div>
-        </section>
-
-        {/* ── FAQ ───────────────────────────────────────────────────────────── */}
-        <section
-          className="mt-3 overflow-hidden rounded-[28px] border border-[#0A1E5E]/15 bg-white shadow-[0_18px_40px_rgba(0,0,0,0.14)]"
-          aria-labelledby="faq-title"
-        >
-          <div className="h-1.5 w-full bg-gradient-to-r from-[#08194A] via-[#f9c80e] to-[#ffe27a]" />
-
-          <div className="p-5 sm:p-6 lg:p-10">
-            <p className="text-xs uppercase tracking-[0.18em] text-[#08194A]/55">
-              Frequently asked questions
-            </p>
-
-            <h2
-              id="faq-title"
-              className="mt-2 text-2xl font-black leading-tight text-[#08194A]"
-            >
-              NJ permit practice test — common questions
-            </h2>
-
-            <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <SectionCard
+            id="common-questions"
+            title="NJ permit practice test: common questions"
+          >
+            <div className="grid items-start gap-3 lg:grid-cols-2">
               {FAQS.map((item) => (
-                <div
+                <details
                   key={item.question}
-                  className="rounded-2xl border border-[#08194A]/10 bg-[#F7F9FC] p-4"
+                  className="rounded-2xl border border-slate-200 p-4 sm:p-5"
                 >
-                  <h3 className="text-sm font-bold text-[#08194A]">
+                  <summary className="cursor-pointer text-sm font-bold leading-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#08194A]">
                     {item.question}
-                  </h3>
-                  <p className="mt-2 text-sm leading-relaxed text-[#08194A]/75">
+                  </summary>
+
+                  <p className="mt-3 text-sm leading-7 text-slate-600">
                     {item.answer}
                   </p>
-                </div>
+                </details>
               ))}
             </div>
 
-            <p className="mt-5 text-xs leading-relaxed text-[#08194A]/50">
-              Last reviewed: June 2026. Based on the New Jersey Driver Manual and
-              NJ MVC knowledge test format. For the most current information,
-              visit the{" "}
+            <div className="mt-6 flex flex-col gap-3 sm:flex-row">
               <a
-                href="https://www.nj.gov/mvc/license/knowledgetest.htm"
+                href="#practice-test"
+                className={primaryButton}
+              >
+                Start a practice round
+              </a>
+
+              <a
+                href={KNOWLEDGE_TEST_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="underline underline-offset-2"
+                className="inline-flex min-h-12 items-center justify-center rounded-xl border border-slate-300 px-5 py-3 text-center text-sm font-bold transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#08194A]"
               >
-                official NJ MVC knowledge test page
+                Check official MVC test information
               </a>
-              .
-            </p>
-          </div>
-        </section>
+            </div>
+          </SectionCard>
+        </div>
+
+        <footer className="mt-8 border-t border-slate-200 pt-6 text-xs leading-6 text-slate-600">
+          <p>
+            Created by NJDrive50 · Organic Brands LLC.
+            Page updated{" "}
+            <time dateTime="2026-12-06">
+              December 6, 2026
+            </time>
+            .
+          </p>
+
+          <p className="mt-1">
+            Independent study support, not affiliated with
+            NJ MVC. Practice scores do not guarantee a
+            passing exam result. Confirm current eligibility,
+            documents, and appointments directly with MVC.
+          </p>
+
+          <nav
+            aria-label="Site information"
+            className="mt-3 flex flex-wrap gap-x-5 gap-y-2 font-bold"
+          >
+            <a
+              href="/"
+              className="underline underline-offset-4"
+            >
+              NJDrive50 home
+            </a>
+            <a
+              href="/pricing"
+              className="underline underline-offset-4"
+            >
+              App plans
+            </a>
+            <a
+              href="/privacy"
+              className="underline underline-offset-4"
+            >
+              Privacy
+            </a>
+            <a
+              href="/terms"
+              className="underline underline-offset-4"
+            >
+              Terms
+            </a>
+          </nav>
+        </footer>
       </main>
     </div>
   )

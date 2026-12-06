@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+// src/hooks/useCompass.ts
+import { useEffect, useRef, useState } from "react"
 import { Capacitor } from "@capacitor/core"
 import {
   CapgoCompass,
@@ -7,99 +8,200 @@ import {
   type HeadingChangeEvent,
 } from "@capgo/capacitor-compass"
 
-// New Jersey is roughly 13° west of true north.
-// Magnetic north is west of geographic/true north here, so this correction
-// is negative: true heading = magnetic heading + (-13°).
+// Approximate New Jersey declination. Android supplies magnetic headings;
+// GPS and the plugin's iOS implementation already supply true headings.
 const DEFAULT_DECLINATION = -13
-
-// Below this speed, GPS course-over-ground is unreliable because position
-// noise dominates. Above it, GPS heading is preferred because it is not
-// affected by a magnetic phone mount, vehicle metal, chargers, or magnets.
 const DEFAULT_GPS_HEADING_THRESHOLD_MPH = 2
-
-// Normal smoothing for stationary/slow-speed magnetometer readings.
 const MAGNETOMETER_SMOOTHING_ALPHA = 0.4
-
-// GPS course updates are expected around once per second. Use a stronger
-// response so turns feel prompt rather than lagging behind the vehicle.
-const GPS_SMOOTHING_ALPHA = 0.7
-
-// LOW magnetometer accuracy is degraded but not necessarily unusable.
-// Heavier smoothing avoids dramatic swings from noisy readings.
 const LOW_ACCURACY_SMOOTHING_ALPHA = 0.12
+const SMOOTHING_INTERVAL_MS = 100
 
 type Cardinal = "N" | "NE" | "E" | "SE" | "S" | "SW" | "W" | "NW"
-
-const CENTERS: Record<Cardinal, number> = {
-  N: 0,
-  NE: 45,
-  E: 90,
-  SE: 135,
-  S: 180,
-  SW: 225,
-  W: 270,
-  NW: 315,
+type ListenerHandle = { remove: () => Promise<void> }
+type SensorReading = {
+  heading: number | null
+  accuracy: CompassAccuracy
 }
+
+const DIRECTIONS: readonly Cardinal[] = [
+  "N", "NE", "E", "SE", "S", "SW", "W", "NW",
+]
 
 function normalizeHeadingDegrees(value: number): number {
   return ((value % 360) + 360) % 360
 }
 
-function angularDistance(a: number, b: number): number {
-  return Math.abs(((a - b + 540) % 360) - 180)
+function isValidHeading(value: unknown): value is number {
+  // Reject unavailable values such as -1 instead of converting them to north.
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= 360
+  )
 }
 
-function smoothHeading(
-  previous: number | null,
-  next: number,
-  alpha = MAGNETOMETER_SMOOTHING_ALPHA
-): number {
-  if (previous === null) return next
-
-  // Take the shortest circular path. For example, 359° → 1° moves forward
-  // by 2°, rather than incorrectly rotating backward by 358°.
-  const difference = ((next - previous + 540) % 360) - 180
-
-  return normalizeHeadingDegrees(previous + alpha * difference)
+function shortestDifference(from: number, to: number): number {
+  return ((to - from + 540) % 360) - 180
 }
 
-function applyDeclination(
-  magneticHeading: number,
-  declinationDegrees: number
-): number {
-  return normalizeHeadingDegrees(magneticHeading + declinationDegrees)
+function headingToCardinal(heading: number): Cardinal {
+  const index = Math.floor((normalizeHeadingDegrees(heading) + 22.5) / 45) % 8
+  return DIRECTIONS[index] ?? "N"
 }
 
-function stableCardinal(previous: Cardinal, heading: number): Cardinal {
-  // Eight equal sectors: 45° each, with a 22.5° base half-width.
-  // Add a small 4° hysteresis buffer to prevent label flicker near borders.
-  const baseHalfWidth = 22.5
-  const hysteresisPadding = 4
+// Share one native sensor session between hook consumers. Serialize setup and
+// shutdown so a previous cleanup cannot stop a newly mounted dashboard.
+const sensorSubscribers = new Set<(reading: SensorReading) => void>()
+let latestSensorReading: SensorReading = {
+  heading: null,
+  accuracy: CompassAccuracy.UNKNOWN,
+}
+let stopNativeSession: (() => Promise<void>) | null = null
+let nativeLifecycle: Promise<void> = Promise.resolve()
 
-  if (
-    angularDistance(CENTERS[previous], heading) <=
-    baseHalfWidth + hysteresisPadding
-  ) {
-    return previous
+function publishSensorReading(reading: SensorReading) {
+  latestSensorReading = reading
+  for (const subscriber of sensorSubscribers) subscriber(reading)
+}
+
+async function ignoreCleanupFailure(operation: () => Promise<void>) {
+  try {
+    await operation()
+  } catch {
+    // Cleanup must continue even if one plugin operation fails.
   }
+}
 
-  let closest: Cardinal = previous
-  let smallestDistance = Infinity
+async function startNativeSession(): Promise<() => Promise<void>> {
+  let active = true
+  let headingHandle: ListenerHandle | null = null
+  let accuracyHandle: ListenerHandle | null = null
+  let accuracyRevision = 0
+  const isAndroid = Capacitor.getPlatform() === "android"
 
-  for (const direction of Object.keys(CENTERS) as Cardinal[]) {
-    const distance = angularDistance(CENTERS[direction], heading)
-
-    if (distance < smallestDistance) {
-      smallestDistance = distance
-      closest = direction
+  const cleanup = async () => {
+    active = false
+    await ignoreCleanupFailure(() => CapgoCompass.stopListening())
+    if (isAndroid) {
+      await ignoreCleanupFailure(() => CapgoCompass.unwatchAccuracy())
     }
+    const handles = [headingHandle, accuracyHandle]
+    await Promise.all(
+      handles.map(async (handle) => {
+        if (handle) await ignoreCleanupFailure(() => handle.remove())
+      })
+    )
   }
 
-  return closest
+  const updateAccuracy = (accuracy: CompassAccuracy) => {
+    if (!active) return
+    accuracyRevision += 1
+    publishSensorReading({
+      heading:
+        accuracy === CompassAccuracy.UNRELIABLE
+          ? null
+          : latestSensorReading.heading,
+      accuracy,
+    })
+  }
+
+  try {
+    // Attach listeners before starting sensors or accuracy monitoring. The
+    // plugin may emit its initial accuracy immediately from watchAccuracy().
+    headingHandle = await CapgoCompass.addListener(
+      "headingChange",
+      (event: HeadingChangeEvent) => {
+        if (
+          !active ||
+          !isValidHeading(event.value) ||
+          latestSensorReading.accuracy === CompassAccuracy.UNRELIABLE
+        ) {
+          return
+        }
+        publishSensorReading({
+          ...latestSensorReading,
+          heading: normalizeHeadingDegrees(event.value),
+        })
+      }
+    )
+
+    if (isAndroid) {
+      try {
+        accuracyHandle = await CapgoCompass.addListener(
+          "accuracyChange",
+          (event: AccuracyChangeEvent) => updateAccuracy(event.accuracy)
+        )
+        await CapgoCompass.watchAccuracy()
+      } catch {
+        // Keep heading support on devices without accuracy monitoring.
+      }
+    }
+
+    await CapgoCompass.startListening({
+      minInterval: 100,
+      minHeadingChange: 1,
+    })
+
+    if (isAndroid) {
+      try {
+        const revisionBeforeQuery = accuracyRevision
+        const result = await CapgoCompass.getAccuracy()
+        // Do not overwrite a newer accuracy event with an older response.
+        if (active && accuracyRevision === revisionBeforeQuery) {
+          updateAccuracy(result.accuracy)
+        }
+      } catch {
+        // Accuracy events can still provide updates if the query is unavailable.
+      }
+    }
+
+    return cleanup
+  } catch (error) {
+    await cleanup()
+    throw error
+  }
+}
+
+function reconcileNativeSession() {
+  nativeLifecycle = nativeLifecycle
+    .then(async () => {
+      if (sensorSubscribers.size > 0 && !stopNativeSession) {
+        publishSensorReading({
+          heading: null,
+          accuracy: CompassAccuracy.UNKNOWN,
+        })
+        stopNativeSession = await startNativeSession()
+      }
+
+      if (sensorSubscribers.size === 0 && stopNativeSession) {
+        const stop = stopNativeSession
+        stopNativeSession = null
+        await stop()
+        latestSensorReading = {
+          heading: null,
+          accuracy: CompassAccuracy.UNKNOWN,
+        }
+      }
+    })
+    .catch((error: unknown) => {
+      console.error("Compass setup failed:", error)
+    })
+}
+
+function subscribeToCompass(subscriber: (reading: SensorReading) => void) {
+  sensorSubscribers.add(subscriber)
+  subscriber(latestSensorReading)
+  reconcileNativeSession()
+
+  return () => {
+    sensorSubscribers.delete(subscriber)
+    reconcileNativeSession()
+  }
 }
 
 export type UseCompassResult = {
-  cardinal: Cardinal
+  cardinal: Cardinal | "--"
   needsCalibration: boolean
   rawHeading: number | null
   headingSource: "gps" | "magnetometer"
@@ -116,221 +218,93 @@ export function useCompass({
   speedMph?: number | null
   gpsHeadingThresholdMph?: number
 } = {}): UseCompassResult {
-  const [cardinal, setCardinal] = useState<Cardinal>("N")
-  const [needsCalibration, setNeedsCalibration] = useState(false)
-  const [rawHeadingState, setRawHeadingState] = useState<number | null>(null)
-
-  const lastHeadingRef = useRef<number | null>(null)
-  const isUsingGpsRef = useRef(false)
-  const accuracyRef = useRef<CompassAccuracy | null>(null)
-
-  // GPS course-over-ground becomes the heading source while the car moves.
-  const isUsingGps =
-    speedMph !== null &&
-    Number.isFinite(speedMph) &&
-    speedMph >= gpsHeadingThresholdMph &&
-    gpsHeading !== null &&
-    Number.isFinite(gpsHeading)
+  const [sensorReading, setSensorReading] = useState<SensorReading>({
+    heading: null,
+    accuracy: CompassAccuracy.UNKNOWN,
+  })
+  const [magneticHeading, setMagneticHeading] = useState<number | null>(null)
+  const smoothedMagneticRef = useRef<number | null>(null)
 
   useEffect(() => {
-    isUsingGpsRef.current = isUsingGps
-  }, [isUsingGps])
-
-  const applyHeadingUpdate = useCallback(
-    (
-      headingTrueNorth: number,
-      alpha: number = MAGNETOMETER_SMOOTHING_ALPHA
-    ) => {
-      const normalizedHeading = normalizeHeadingDegrees(headingTrueNorth)
-
-      if (lastHeadingRef.current === null) {
-        lastHeadingRef.current = normalizedHeading
-        setRawHeadingState(normalizedHeading)
-        setCardinal((previous) =>
-          stableCardinal(previous, normalizedHeading)
-        )
-        return
-      }
-
-      const jump = angularDistance(lastHeadingRef.current, normalizedHeading)
-
-      // A very large difference usually indicates a valid reacquisition
-      // after unavailable/poor sensor data. Snap to it rather than retaining
-      // a stale direction for several updates.
-      if (jump > 170) {
-        lastHeadingRef.current = normalizedHeading
-        setRawHeadingState(normalizedHeading)
-        setCardinal((previous) =>
-          stableCardinal(previous, normalizedHeading)
-        )
-        return
-      }
-
-      const smoothedHeading = smoothHeading(
-        lastHeadingRef.current,
-        normalizedHeading,
-        alpha
-      )
-
-      lastHeadingRef.current = smoothedHeading
-      setRawHeadingState(smoothedHeading)
-      setCardinal((previous) =>
-        stableCardinal(previous, smoothedHeading)
-      )
-    },
-    []
-  )
+    if (!Capacitor.isNativePlatform()) return
+    return subscribeToCompass(setSensorReading)
+  }, [])
 
   useEffect(() => {
-    if (Capacitor.getPlatform() === "web") {
-      console.warn("Compass not available on web")
+    const target = sensorReading.heading
+    if (target === null || sensorReading.accuracy === CompassAccuracy.UNRELIABLE) {
+      smoothedMagneticRef.current = null
+      setMagneticHeading(null)
       return
     }
 
-    let cancelled = false
-    let headingHandle: { remove: () => Promise<void> } | null = null
-    let accuracyHandle: { remove: () => Promise<void> } | null = null
+    const alpha =
+      sensorReading.accuracy === CompassAccuracy.LOW
+        ? LOW_ACCURACY_SMOOTHING_ALPHA
+        : MAGNETOMETER_SMOOTHING_ALPHA
+    let timer: ReturnType<typeof setTimeout> | undefined
 
-    lastHeadingRef.current = null
-    accuracyRef.current = null
-    setNeedsCalibration(false)
+    const step = () => {
+      const previous = smoothedMagneticRef.current
+      const difference = previous === null ? 0 : shortestDifference(previous, target)
+      const next =
+        previous === null || Math.abs(difference) <= 0.5
+          ? target
+          : normalizeHeadingDegrees(previous + alpha * difference)
 
-    const setupCompass = async () => {
-      try {
-        await CapgoCompass.startListening()
+      smoothedMagneticRef.current = next
+      setMagneticHeading(next)
 
-        const headingListener = await CapgoCompass.addListener(
-          "headingChange",
-          (event: HeadingChangeEvent) => {
-            // GPS course-over-ground is authoritative while driving.
-            if (isUsingGpsRef.current) return
-
-            // Do not use completely unreliable magnetometer readings.
-            if (accuracyRef.current === CompassAccuracy.UNRELIABLE) {
-              return
-            }
-
-            const rawHeading = event?.value
-
-            if (
-              rawHeading === null ||
-              rawHeading === undefined ||
-              !Number.isFinite(rawHeading)
-            ) {
-              return
-            }
-
-            const magneticHeading = normalizeHeadingDegrees(rawHeading)
-            const trueHeading = applyDeclination(
-              magneticHeading,
-              declination
-            )
-
-            const smoothingAlpha =
-              accuracyRef.current === CompassAccuracy.LOW
-                ? LOW_ACCURACY_SMOOTHING_ALPHA
-                : MAGNETOMETER_SMOOTHING_ALPHA
-
-            applyHeadingUpdate(trueHeading, smoothingAlpha)
-          }
-        )
-
-        if (cancelled) {
-          await headingListener.remove()
-          return
-        }
-
-        headingHandle = headingListener
-
-        try {
-          await CapgoCompass.watchAccuracy()
-
-          const accuracyListener = await CapgoCompass.addListener(
-            "accuracyChange",
-            (event: AccuracyChangeEvent) => {
-              accuracyRef.current = event.accuracy
-
-              const accuracyIsPoor =
-                event.accuracy === CompassAccuracy.LOW ||
-                event.accuracy === CompassAccuracy.UNRELIABLE
-
-              setNeedsCalibration(accuracyIsPoor)
-            }
-          )
-
-          if (cancelled) {
-            await accuracyListener.remove()
-            return
-          }
-
-          accuracyHandle = accuracyListener
-        } catch {
-          // Accuracy monitoring is optional. Normal heading updates still
-          // work if it is unavailable on the device/plugin version.
-        }
-      } catch (error) {
-        if (!cancelled) {
-          console.error("Compass setup failed:", error)
-        }
+      // Finish moving toward the target even if the plugin stops emitting
+      // events because the phone is now pointing in a constant direction.
+      if (next !== target) {
+        timer = setTimeout(step, SMOOTHING_INTERVAL_MS)
       }
     }
 
-    void setupCompass()
-
+    step()
     return () => {
-      cancelled = true
-
-      void (async () => {
-        try {
-          if (headingHandle) {
-            await headingHandle.remove()
-          }
-        } catch {
-          // Ignore listener cleanup failures.
-        }
-
-        headingHandle = null
-
-        try {
-          if (accuracyHandle) {
-            await accuracyHandle.remove()
-          }
-        } catch {
-          // Ignore listener cleanup failures.
-        }
-
-        accuracyHandle = null
-
-        try {
-          await CapgoCompass.stopListening()
-        } catch {
-          // Ignore sensor shutdown failures.
-        }
-      })()
+      if (timer !== undefined) clearTimeout(timer)
     }
-  }, [applyHeadingUpdate, declination])
+  }, [sensorReading.heading, sensorReading.accuracy])
 
-  // Feed GPS course through the same cardinal/hysteresis pipeline while GPS
-  // is active. GPS gets a higher alpha so turns respond promptly.
-  useEffect(() => {
-    if (
-      !isUsingGps ||
-      gpsHeading === null ||
-      !Number.isFinite(gpsHeading)
-    ) {
-      return
-    }
+  const threshold =
+    Number.isFinite(gpsHeadingThresholdMph) && gpsHeadingThresholdMph > 0
+      ? gpsHeadingThresholdMph
+      : DEFAULT_GPS_HEADING_THRESHOLD_MPH
 
-    applyHeadingUpdate(
-      normalizeHeadingDegrees(gpsHeading),
-      GPS_SMOOTHING_ALPHA
-    )
-  }, [applyHeadingUpdate, gpsHeading, isUsingGps])
+  const isUsingGps =
+    typeof speedMph === "number" &&
+    Number.isFinite(speedMph) &&
+    speedMph >= threshold &&
+    isValidHeading(gpsHeading)
+
+  const correction =
+    Capacitor.getPlatform() === "android"
+      ? Number.isFinite(declination) ? declination : DEFAULT_DECLINATION
+      : 0
+
+  const usableMagneticHeading =
+    sensorReading.heading !== null &&
+    sensorReading.accuracy !== CompassAccuracy.UNRELIABLE &&
+    magneticHeading !== null
+      ? normalizeHeadingDegrees(magneticHeading + correction)
+      : null
+
+  // GPS is already a true heading. Display it directly; never blend it with
+  // the phone's magnetic direction or add magnetic declination to it.
+  const rawHeading =
+    isUsingGps && isValidHeading(gpsHeading)
+      ? normalizeHeadingDegrees(gpsHeading)
+      : usableMagneticHeading
 
   return {
-    cardinal,
-    needsCalibration,
-    rawHeading: rawHeadingState,
+    cardinal: rawHeading === null ? "--" : headingToCardinal(rawHeading),
+    needsCalibration:
+      !isUsingGps &&
+      (sensorReading.accuracy === CompassAccuracy.LOW ||
+        sensorReading.accuracy === CompassAccuracy.UNRELIABLE),
+    rawHeading,
     headingSource: isUsingGps ? "gps" : "magnetometer",
   }
 }

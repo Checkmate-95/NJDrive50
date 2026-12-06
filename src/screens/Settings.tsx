@@ -1,11 +1,13 @@
 // src/screens/Settings.tsx
-import { useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { useNav } from "../state/navStore"
 import { useSettingsStore } from "../state/settingsStore"
 import { clearLocalSessionState } from "../utils/devReset"
 import { auth } from "../firebase"
 import { signOut } from "firebase/auth"
 import { Capacitor } from "@capacitor/core"
+import { App } from "@capacitor/app"
+import { Browser } from "@capacitor/browser"
 import Drive, { getDriveErrorCode } from "../native/drive"
 
 export default function Settings() {
@@ -22,19 +24,68 @@ export default function Settings() {
 
   const [signOutError, setSignOutError] = useState("")
   const [signingOut, setSigningOut] = useState(false)
+  const [appVersion, setAppVersion] = useState("—")
+  const [subscriptionError, setSubscriptionError] = useState("")
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) {
+      setAppVersion("Web")
+      return
+    }
+
+    let cancelled = false
+
+    App.getInfo()
+      .then((info) => {
+        if (!cancelled) setAppVersion(info.version)
+      })
+      .catch((error) => {
+        console.error("Could not read app version:", error)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const handleManageSubscription = async () => {
+    setSubscriptionError("")
+
+    try {
+      await Browser.open({
+        url: "https://play.google.com/store/account/subscriptions",
+      })
+    } catch (error) {
+      console.error("Could not open subscription management:", error)
+      setSubscriptionError(
+        "Could not open Google Play. Open Play Store > Payments & subscriptions > Subscriptions."
+      )
+    }
+  }
 
   const handleDevReset = async () => {
     const user = auth.currentUser
     if (!isDev || !user || signingOut) return
+
     setSignOutError("")
     setSigningOut(true)
+
     try {
       if (Capacitor.isNativePlatform()) {
         await Drive.deleteAllLocalData({ userId: user.uid })
       }
+
       if (auth.currentUser?.uid !== user.uid) return
-      await clearLocalSessionState({ userId: user.uid, email: user.email })
-      if (auth.currentUser?.uid === user.uid) await signOut(auth)
+
+      await clearLocalSessionState({
+        userId: user.uid,
+        email: user.email,
+      })
+
+      if (auth.currentUser?.uid === user.uid) {
+        await signOut(auth)
+      }
+
       if (!auth.currentUser) setScreen("login")
     } catch (error) {
       console.error("Account dev reset failed:", error)
@@ -50,13 +101,17 @@ export default function Settings() {
 
   const handleSignOut = async () => {
     if (signingOut) return
+
     setSignOutError("")
     setSigningOut(true)
+
     try {
       await signOut(auth)
     } catch (err) {
       console.error("Sign out failed:", err)
-      setSignOutError("Could not sign out. Please check your connection and try again.")
+      setSignOutError(
+        "Could not sign out. Please check your connection and try again."
+      )
     } finally {
       setSigningOut(false)
     }
@@ -78,12 +133,10 @@ export default function Settings() {
             <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#08194A]/40">
               Preferences
             </p>
+
             <div className="flex items-center gap-1.5">
               <span className="rounded-full border border-[#08194A]/10 bg-[#F7F9FC] px-2 py-0.5 text-[10px] font-semibold text-[#08194A]/55">
-                v1.0.0
-              </span>
-              <span className="rounded-full border border-[#16A34A]/15 bg-[#ECFDF3] px-2 py-0.5 text-[10px] font-semibold text-[#166534]">
-                Active
+                {appVersion === "Web" ? "Web" : `v${appVersion}`}
               </span>
             </div>
           </div>
@@ -123,7 +176,7 @@ export default function Settings() {
               />
               <SidebarStat
                 label="Ver"
-                value="1.0.0"
+                value={appVersion}
                 tone="neutral"
               />
             </div>
@@ -144,6 +197,29 @@ export default function Settings() {
             </div>
           </CompactCard>
 
+          <CompactCard eyebrow="Billing" title="Subscription">
+            <ActionButton
+              label="Manage Subscription"
+              tone="secondary"
+              onClick={handleManageSubscription}
+            />
+
+            <p className="text-xs leading-5 text-[#08194A]/60">
+              Manage or cancel your NJDrive50 subscription in Google Play.
+              Use the Google account you purchased with.
+              Deleting your NJDrive50 account does not cancel your subscription.
+            </p>
+
+            {subscriptionError && (
+              <p
+                role="alert"
+                className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+              >
+                {subscriptionError}
+              </p>
+            )}
+          </CompactCard>
+
           <CompactCard eyebrow="Profile" title="Account & Profile">
             <div className="flex flex-col gap-2">
               <ActionButton
@@ -161,11 +237,13 @@ export default function Settings() {
                 tone="secondary"
                 onClick={handleSignOut}
               />
+
               {signOutError && (
                 <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
                   {signOutError}
                 </div>
               )}
+
               <ActionButton
                 label="Delete Account"
                 tone="danger"
@@ -233,6 +311,7 @@ export default function Settings() {
                 <span>Privacy Policy</span>
                 <span className="text-[#08194A]/30">&#8250;</span>
               </button>
+
               <button
                 type="button"
                 onClick={() => setScreen("terms")}
@@ -254,6 +333,7 @@ export default function Settings() {
                   Remove before production release.
                 </p>
               </div>
+
               <ActionButton
                 label="Dev Reset — Clear This Account"
                 tone="danger"
@@ -356,6 +436,7 @@ function ToggleRow({
           {description}
         </span>
       </span>
+
       <span
         className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition ${
           checked ? "bg-[#08194A]" : "bg-[#CBD5E1]"

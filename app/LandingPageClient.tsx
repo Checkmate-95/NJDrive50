@@ -1,4 +1,9 @@
 import Link from "next/link"
+import Image from "next/image"
+
+const GOOGLE_PLAY_URL =
+  "https://play.google.com/store/apps/details?id=com.njdrive50.app"
+
 type Faq = {
   question: string
   answer: string
@@ -104,7 +109,7 @@ export default function LandingPageClient({
   const sectionLinkClass =
     "rounded-sm transition hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
   return (
-    <div className="min-h-screen bg-[#020617] pb-24 text-white md:pb-0">
+    <div className="min-h-screen bg-[#020617] pb-[calc(6rem+env(safe-area-inset-bottom))] text-white md:pb-0">
       <header className="sticky top-0 z-50 border-b border-white/10 bg-black/70 backdrop-blur">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-3 py-2.5 sm:px-4 sm:py-3">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -122,7 +127,7 @@ export default function LandingPageClient({
               </span>
             </div>
           </div>
-          <nav className="hidden items-center gap-5 text-xs font-semibold text-white/60 md:flex">
+          <nav className="hidden items-center gap-5 text-xs font-semibold text-white/60 lg:flex">
             <a href="#how-it-works" className={sectionLinkClass}>
               How it works
             </a>
@@ -142,12 +147,18 @@ export default function LandingPageClient({
               Log in
             </Link>
             <a
-              href="#availability"
+              href={GOOGLE_PLAY_URL}
               className="rounded-lg bg-[#38BDF8] px-4 py-1.5 text-xs font-bold text-[#020617] transition hover:bg-[#0EA5E9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] focus-visible:ring-offset-2 focus-visible:ring-offset-black"
             >
-              App status
+              Get the app
             </a>
           </nav>
+          <a
+            href={GOOGLE_PLAY_URL}
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-lg bg-[#38BDF8] px-3 py-2 text-xs font-bold text-[#020617] transition hover:bg-[#0EA5E9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] focus-visible:ring-offset-2 focus-visible:ring-offset-black lg:hidden"
+          >
+            Get the app
+          </a>
         </div>
       </header>
       <main>
@@ -198,12 +209,12 @@ export default function LandingPageClient({
                 ))}
               </div>
               <div className="mt-7 grid grid-cols-1 gap-3 sm:flex sm:flex-wrap sm:items-center">
-                <Link href="/pricing" className={ctaLinkClass}>
+                <a href={GOOGLE_PLAY_URL} className={ctaLinkClass}>
+                  Get it on Google Play
+                </a>
+                <Link href="/pricing" className={secondaryLinkClass}>
                   See pricing
                 </Link>
-                <a href="#how-it-works" className={secondaryLinkClass}>
-                  See how it works
-                </a>
                 <Link href="/practice-test" className={secondaryLinkClass}>
                   Try the NJ Practice Test
                 </Link>
@@ -306,20 +317,20 @@ export default function LandingPageClient({
             <div className="flex flex-col gap-4 rounded-2xl border border-[#38BDF8]/20 bg-[#020617]/40 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
               <div>
                 <p className="text-sm font-bold text-white">
-                  New NJDrive50 update approved for Google Play
+                  NJDrive50 is now available on Google Play
                 </p>
                 <p className="mt-1 text-sm leading-6 text-white/60">
-                  The approved subscription update is being prepared for release.
-                  Check pricing for plan details; the ZyroPro claim promotion is
-                  not open yet.
+                  Download the Android app to track supervised driving practice.
+                  Monthly and yearly subscriptions are available in the app;
+                  the ZyroPro gift promotion is coming soon.
                 </p>
               </div>
-              <Link
-                href="/practice-test"
-                className={`${secondaryLinkClass} sm:shrink-0`}
+              <a
+                href={GOOGLE_PLAY_URL}
+                className={`${ctaLinkClass} sm:shrink-0`}
               >
-                Try the NJ Practice Test
-              </Link>
+                Get it on Google Play
+              </a>
             </div>
           </div>
         </section>
@@ -421,9 +432,9 @@ export default function LandingPageClient({
                 Straightforward subscription options
               </h2>
               <p className="mx-auto mt-3 max-w-2xl text-base leading-7 text-white/65">
-                Monthly and yearly subscriptions are offered through Google Play
-                inside the Android app when the approved update goes live. This
-                website does not process payments.
+                Download NJDrive50 for Android, then choose a monthly or yearly
+                subscription through Google Play inside the app. This website
+                does not process payments.
               </p>
             </div>
             <div className="grid gap-4 md:grid-cols-2">
@@ -462,6 +473,14 @@ export default function LandingPageClient({
                       </li>
                     ))}
                   </ul>
+                  <p className="mt-5 text-xs leading-6 text-white/60">
+                    {plan.featured
+                      ? "Renews at $29.99 per year until canceled through Google Play."
+                      : "Renews at $4.99 per month until canceled through Google Play."}
+                  </p>
+                  <a href={GOOGLE_PLAY_URL} className={`${ctaLinkClass} mt-4 !w-full`}>
+                    Get the app to subscribe
+                  </a>
                 </div>
               ))}
             </div>
@@ -485,22 +504,38 @@ export default function LandingPageClient({
               <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#F9C80E]">
                 Yearly launch promotion · Coming soon
               </p>
+              <p className="mt-3 text-sm font-semibold leading-6 text-white/80">
+                Preview of our upcoming gift offer. Claims are not open yet.
+              </p>
+              <div className="mt-6 overflow-hidden rounded-2xl border border-white/15 bg-[#020617]">
+                <Image
+                  src="/zyropro-launch-bonus.png"
+                  alt="Upcoming NJDrive50 yearly subscriber gift: one ZyroPro magnetic phone holder, black or silver randomly selected. Paid annual subscription and approved claim required; terms apply."
+                  width={1672}
+                  height={941}
+                  sizes="(max-width: 1024px) calc(100vw - 32px), 992px"
+                  className="h-auto w-full"
+                />
+              </div>
               <h2 id="zyropro-heading" className="mt-3 text-2xl font-extrabold tracking-tight text-[#F9C80E] sm:text-3xl">
-                A chance to claim a free ZyroPro dashboard mount
+                Coming soon: a free ZyroPro phone holder
               </h2>
               <p className="mt-4 text-sm leading-7 text-white/75 sm:text-base">
-                The first 50 valid eligible claims from yearly NJDrive50
-                subscribers may receive one ZyroPro dashboard mount. A claim can
-                be submitted after any applicable free trial ends and the first
-                $29.99 yearly payment succeeds. Monthly subscriptions do not
-                qualify.
+                A free ZyroPro magnetic phone holder for the first 50 eligible
+                yearly NJDrive50 subscribers whose first $29.99 annual payment
+                succeeds during the promotion. A claim and approval are required.
+                Submit your claim after any applicable free trial ends and your
+                first annual payment succeeds. Monthly subscriptions do not qualify.
+                Each approved recipient receives one phone holder, with black or
+                silver randomly selected. Color cannot be chosen.
               </p>
               <p className="mt-3 text-xs leading-6 text-white/55">
                 The promotion and claim form are not open yet. Start and end
                 dates will be posted on the promotion terms page before claims
                 open. U.S. residents 18+ only. One per eligible order and
-                household. Claims are reviewed manually; submission does not
-                guarantee a mount.
+                household. Claims are reviewed manually to confirm eligibility.
+                A trial signup alone does not reserve a gift. NJDrive50 offers
+                and fulfills this promotion, not Google Play.
               </p>
               <div className="mt-6 flex flex-col gap-3 sm:flex-row">
                 <Link href="/pricing" className={ctaLinkClass}>
@@ -652,11 +687,15 @@ export default function LandingPageClient({
               A clearer way to organize NJ supervised-driving progress
             </h2>
             <p className="mx-auto mt-4 max-w-md text-base leading-7 text-white/65">
-              Explore NJDrive50, compare plans, and try the free NJ practice test
-              while the approved subscription update is prepared for release.
+              Download NJDrive50 on Google Play and choose your subscription
+              inside the Android app. You can also compare plans or try the free
+              NJ practice test here on the website.
             </p>
             <div className="mt-8 grid grid-cols-1 gap-3 sm:flex sm:flex-wrap sm:justify-center">
-              <Link href="/pricing" className={ctaLinkClass}>
+              <a href={GOOGLE_PLAY_URL} className={ctaLinkClass}>
+                Get it on Google Play
+              </a>
+              <Link href="/pricing" className={secondaryLinkClass}>
                 Compare plans
               </Link>
               <Link href="/practice-test" className={secondaryLinkClass}>
@@ -749,6 +788,12 @@ export default function LandingPageClient({
               Resources
             </p>
             <a
+              href={GOOGLE_PLAY_URL}
+              className="min-h-[44px] py-1 text-[#38BDF8] hover:text-white"
+            >
+              Get NJDrive50 on Google Play
+            </a>
+            <a
               href="https://www.nj.gov/mvc/license/youngadult.htm"
               target="_blank"
               rel="noopener noreferrer"
@@ -796,19 +841,19 @@ export default function LandingPageClient({
           is not affiliated with the New Jersey Motor Vehicle Commission.
         </div>
       </footer>
-      <div className="fixed inset-x-0 bottom-0 z-50 border-t border-white/10 bg-[#020617]/95 p-3 backdrop-blur md:hidden">
+      <div className="fixed inset-x-0 bottom-0 z-50 border-t border-white/10 bg-[#020617]/95 px-3 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] backdrop-blur md:hidden">
         <div className="flex items-center gap-2">
-          <Link
-            href="/pricing"
+          <a
+            href={GOOGLE_PLAY_URL}
             className="inline-flex min-h-[52px] flex-1 items-center justify-center rounded-xl bg-[#38BDF8] px-5 py-3 text-sm font-extrabold text-[#020617] shadow-[0_18px_40px_rgba(56,189,248,0.35)] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020617]"
           >
-            Pricing
-          </Link>
+            Get it on Google Play
+          </a>
           <Link
-            href="/login"
+            href="/pricing"
             className="inline-flex min-h-[52px] items-center justify-center rounded-xl border border-white/20 px-4 py-3 text-sm font-semibold text-white/80 transition hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
           >
-            Log in
+            Pricing
           </Link>
         </div>
       </div>

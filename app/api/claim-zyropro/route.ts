@@ -12,26 +12,35 @@ export const dynamic = "force-dynamic"
 //   1. ZYROPRO_PROMO_OPEN is exactly "true" (server-side env var; default closed)
 //   2. getPromotionWindow() returns dates that match the published terms
 //
-// To open the promotion: set the real start and end dates together here,
-// publish the same dates in the terms page, deploy, then set the env var.
+// Configure the payment period AND a claim deadline that allows paid subscribers
+// time to submit. Publish the same dates/time zone and terms version before opening.
+// This route accepts PENDING claims only. It does not verify Google Play payments
+// or allocate gifts. Approval must rank ALL eligible paid yearly subscribers by
+// verified first annual payment time, not just people who have submitted claims.
+// Keep closed until that review/allocation process is ready.
 function getPromotionWindow(): PromotionWindow | null {
   // Example (endAt is exclusive; use -04:00 during daylight time, -05:00 otherwise):
   // return {
   //   startAt: new Date("YYYY-MM-DDT00:00:00-04:00"),
   //   endAt: new Date("YYYY-MM-DDT00:00:00-05:00"),
+  //   claimDeadlineAt: new Date("YYYY-MM-DDT00:00:00-05:00"),
   //   termsVersion: "YYYY-MM-DD",
   // }
   return null
 }
 
-const MAX_CLAIMS = 50
+const MAX_GIFTS = 50
 const SUPPORT_EMAIL = "support@njdrive50.com"
 
 const CLAIMS_COLLECTION = "zyroproClaims"
 const LOCKS_COLLECTION = "zyroproClaimLocks"
-const QUALIFYING_STATUSES = ["verified", "shipped"]
 
-type PromotionWindow = { startAt: Date; endAt: Date; termsVersion: string }
+type PromotionWindow = {
+  startAt: Date
+  endAt: Date
+  claimDeadlineAt: Date
+  termsVersion: string
+}
 
 type Claim = {
   fullName: string
@@ -85,6 +94,7 @@ function validatePayload(data: unknown): ValidationResult {
     return { ok: false, error: "Invalid submission." }
   }
 
+  if (Array.isArray(data)) return { ok: false, error: "Invalid submission." }
   const raw = data as Record<string, unknown>
 
   // Honeypot: real users never fill this field.
@@ -132,7 +142,10 @@ function validatePayload(data: unknown): ValidationResult {
       return { ok: false, error: "Invalid address line 2." }
     }
     const line2 = cleanString(raw.addressLine2, 200)
-    if (line2 !== null && (!ADDRESS_RE.test(line2) || URL_LIKE_RE.test(line2))) {
+    if (
+      (line2 === null && raw.addressLine2.trim() !== "") ||
+      (line2 !== null && (!ADDRESS_RE.test(line2) || URL_LIKE_RE.test(line2)))
+    ) {
       return { ok: false, error: "Invalid address line 2." }
     }
     addressLine2 = line2 ?? ""
@@ -182,7 +195,9 @@ function getScheduleStatus(now = Date.now()): PromotionStatus {
     !window.termsVersion ||
     Number.isNaN(window.startAt.getTime()) ||
     Number.isNaN(window.endAt.getTime()) ||
-    window.endAt.getTime() <= window.startAt.getTime()
+    Number.isNaN(window.claimDeadlineAt.getTime()) ||
+    window.endAt.getTime() <= window.startAt.getTime() ||
+    window.claimDeadlineAt.getTime() < window.endAt.getTime()
   ) {
     return { open: false, reason: "disabled", message: NOT_OPEN_MESSAGE }
   }
@@ -191,8 +206,10 @@ function getScheduleStatus(now = Date.now()): PromotionStatus {
     return { open: false, reason: "not_started", message: "This promotion has not started yet." }
   }
 
-  if (now >= window.endAt.getTime()) {
-    return { open: false, reason: "ended", message: "This promotion has ended." }
+  // First annual payments must occur before endAt, but eligible subscribers
+  // may still submit claims until the separately published claim deadline.
+  if (now >= window.claimDeadlineAt.getTime()) {
+    return { open: false, reason: "ended", message: "The claim deadline for this promotion has passed." }
   }
 
   return { open: true, termsVersion: window.termsVersion }
@@ -202,17 +219,19 @@ async function getPromotionStatus(db: Firestore): Promise<PromotionStatus> {
   const scheduled = getScheduleStatus()
   if (!scheduled.open) return scheduled
 
-  const qualifying = await db.collection(CLAIMS_COLLECTION).where("status", "in", QUALIFYING_STATUSES).count().get()
-
-  if (qualifying.data().count >= MAX_CLAIMS) {
-    return { open: false, reason: "full", message: `All ${MAX_CLAIMS} promotional mounts have been claimed. This promotion has ended.` }
-  }
-
+  // Check database availability, but do not use claim counts to allocate gifts
+  // or to close intake. An earlier paid subscriber may claim after a later one.
+  await db.collection(CLAIMS_COLLECTION).limit(1).get()
   return scheduled
 }
 
 // ─── Duplicate locks ─────────────────────────────────────────────────────────
 class DuplicateClaimError extends Error {}
+class PromotionClosedError extends Error {
+  constructor(readonly closed: Extract<PromotionStatus, { open: false }>) {
+    super(closed.message)
+  }
+}
 
 function lockId(kind: "order" | "email" | "address", value: string) {
   return `${kind}_${createHash("sha256").update(value).digest("hex")}`
@@ -274,6 +293,9 @@ async function sendClaimEmails(
 
   const transporter = nodemailer.createTransport({
     service: "gmail",
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
     auth: { user: mailUser, pass: mailPass },
   })
 
@@ -288,10 +310,14 @@ Review steps:
 2. Confirm it is a yearly NJDrive50 subscription.
 3. Confirm any applicable free trial ended and the first $29.99 yearly payment processed.
 4. Confirm the order was not refunded, reversed, or charged back.
-5. Review pending claims in receivedAt order.
-6. In Firestore (${CLAIMS_COLLECTION}/${claimId}), set status to "verified" or "rejected".
-7. If rejected and the claimant may resubmit, delete the documents listed in lockIds from ${LOCKS_COLLECTION}.
-8. After shipping, set status to "shipped".
+5. Verify the FIRST successful annual payment time from Google Play purchase records. A renewal or free trial alone does not qualify. Confirm payment was within the published payment period.
+6. Determine priority across ALL eligible paid yearly subscribers, not only submitted claims. Sort by verified first successful annual payment time; break identical-time ties by ascending Google Play Order ID. Never use receivedAt for gift priority.
+7. Record verifiedFirstAnnualPaymentAt (Firestore Timestamp), eligibilityVerifiedAt, and the verified purchase evidence/reference. These fields must come from the review, never the claimant.
+8. Before approving or shipping, audit the first ${MAX_GIFTS} eligible paid subscribers, household/order limits, refunds and the claim deadline. Do not allocate an unclaimed earlier subscriber's place until the claim deadline. No more than ${MAX_GIFTS} gifts may be fulfilled.
+9. Only after completing that allocation check, mark an approved claim "verified"; otherwise keep it "pending" or mark it "rejected" with a reason. This API does NOT enforce approval or fulfillment limits.
+10. Choose one black or silver holder randomly at fulfillment and record assignedColor. No rose gold. Standard U.S. shipping is included.
+11. After shipping, set status to "shipped" and record shipping details. Never approve solely by changing status without the allocation check.
+12. If a rejected claimant is allowed to correct a submission, handle the existing claim through the review process; retain duplicate locks unless deliberately resolving that specific duplicate.
 
 Claimant attested: U.S. legal resident, 18+, subscription holder = YES
 Claimant agreed to Promotion Terms (version ${termsVersion}) = YES
@@ -326,13 +352,13 @@ ${claim.country}
       subject: "Your NJDrive50 ZyroPro Claim Was Received",
       text: `Hi ${claim.fullName},
 
-We received your ZyroPro dashboard mount claim for review.
+We received your ZyroPro magnetic phone holder claim for review.
 
 Claim reference: ${claimId}
 
-Submission does not guarantee qualification or shipment. We will verify your eligibility, including your qualifying NJDrive50 yearly subscription, completion of any applicable free trial, successful first $29.99 yearly payment, and claim order under the Promotion Terms. We will email you with your claim status.
+Submission does not guarantee qualification or shipment. We will verify your eligibility, including your qualifying NJDrive50 yearly subscription, completion of any applicable free trial, successful first $29.99 yearly payment during the Promotion Period, and verified payment order under the Promotion Terms. We will email you with your claim status.
 
-The promotion is limited to the first ${MAX_CLAIMS} valid eligible claims received. Google Play does not sponsor or fulfill this promotion.
+The gift is limited to the first ${MAX_GIFTS} eligible paid yearly subscribers, ranked by verified first annual payment time, not claim submission time. Submit a complete claim by the deadline in the Promotion Terms. A trial signup alone does not reserve a gift. Each approved recipient receives one holder, with black or silver randomly selected. No color choice. Standard U.S. shipping is included. Google Play does not sponsor or fulfill this promotion.
 
 If you have questions, reply to this email or contact ${SUPPORT_EMAIL}.
 
@@ -414,6 +440,10 @@ export async function POST(req: Request) {
   }
 
   const termsVersion = status.termsVersion
+  const promotionWindow = getPromotionWindow()
+  if (!promotionWindow) {
+    return NextResponse.json({ error: NOT_OPEN_MESSAGE, reason: "disabled" }, { status: 403 })
+  }
 
   // Renewals share the base order ID (GPA.x-x-x-x..0), so strip the suffix.
   const orderIdBase = claim.orderId.replace(/\.\.\d+$/, "")
@@ -424,6 +454,8 @@ export async function POST(req: Request) {
   try {
     await db.runTransaction(async (tx) => {
       const lockSnaps = await tx.getAll(...lockRefs)
+      const currentSchedule = getScheduleStatus()
+      if (!currentSchedule.open) throw new PromotionClosedError(currentSchedule)
 
       if (lockSnaps.some((snap) => snap.exists)) {
         throw new DuplicateClaimError()
@@ -433,6 +465,17 @@ export async function POST(req: Request) {
         ...claim,
         orderIdBase,
         status: "pending",
+        reviewRequired: true,
+        allocationRule: "first_50_eligible_first_annual_payments_v1",
+        maxGifts: MAX_GIFTS,
+        verifiedFirstAnnualPaymentAt: null,
+        verifiedPurchaseReference: null,
+        assignedColor: null,
+        allowedColors: ["black", "silver"],
+        itemQuantity: 1,
+        promotionStartAt: Timestamp.fromDate(promotionWindow.startAt),
+        promotionEndAt: Timestamp.fromDate(promotionWindow.endAt),
+        claimDeadlineAt: Timestamp.fromDate(promotionWindow.claimDeadlineAt),
         receivedAt: FieldValue.serverTimestamp(),
         eligibilityVerifiedAt: null,
         attestsEligibility: true,
@@ -448,6 +491,12 @@ export async function POST(req: Request) {
       }
     })
   } catch (error) {
+    if (error instanceof PromotionClosedError) {
+      return NextResponse.json(
+        { error: error.closed.message, reason: error.closed.reason },
+        { status: 403 }
+      )
+    }
     if (error instanceof DuplicateClaimError) {
       return NextResponse.json(
         {

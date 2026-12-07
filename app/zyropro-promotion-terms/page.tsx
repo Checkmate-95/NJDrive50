@@ -6,10 +6,11 @@ const SPONSOR_LEGAL_NAME = "Organic Brands LLC"
 const SUPPORT_EMAIL = "support@njdrive50.com"
 
 // This is the document update date, not the promotion start date.
-// Publish the promotion start and end dates together before opening claims.
-const LAST_UPDATED = "September 29, 2026"
+// Publish the promotion start/end dates, time zone, and claim deadline before launch.
+// Claim ranking must use verified first annual payment times, not claim receipt times.
+const LAST_UPDATED = "December 7, 2026"
 
-const MAX_CLAIMS = 50
+const MAX_GIFTS = 50
 const YEARLY_PRICE = "$29.99"
 const VERIFICATION_RESPONSE_DAYS = 7
 const RETENTION_DAYS = 90
@@ -17,7 +18,7 @@ const RETENTION_DAYS = 90
 const PAGE_URL = "https://www.njdrive50.com/zyropro-promotion-terms"
 const PAGE_TITLE = "ZyroPro Launch Promotion Terms | NJDrive50"
 const PAGE_DESCRIPTION =
-  "Terms for the NJDrive50 ZyroPro dashboard mount launch promotion for eligible yearly subscribers. Coming soon; claims are not open yet."
+  "Terms for the NJDrive50 ZyroPro magnetic phone holder launch promotion for eligible yearly subscribers. Coming soon; claims are not open yet."
 
 export const metadata: Metadata = {
   title: PAGE_TITLE,
@@ -55,7 +56,7 @@ const sections: TermSection[] = [
     title: "Sponsor and contact",
     paragraphs: [
       <>
-        The NJDrive50 ZyroPro Dashboard Mount Launch Promotion (the
+        The NJDrive50 ZyroPro Phone Holder Launch Promotion (the
         “Promotion”) is sponsored, offered, and fulfilled by{" "}
         {SPONSOR_LEGAL_NAME}, doing business as NJDrive50 (“NJDrive50,” “we,”
         “us,” or “our”).
@@ -88,16 +89,20 @@ const sections: TermSection[] = [
       </>,
       <>
         NJDrive50 will publish the start date and end date of the Promotion
-        together on this page before it accepts any claims. Once published,
-        the Promotion runs from the published start date and time until the
-        published end date and time, or until NJDrive50 has received{" "}
-        {MAX_CLAIMS} valid eligible claims, whichever occurs first (the
-        “Promotion Period”).
+        together with the applicable time zone and a separate claim deadline on
+        this page before the Promotion opens. The published start and end dates
+        define the “Promotion Period.” Only a first qualifying annual payment
+        successfully processed during that period can qualify. The offer is
+        limited to the first {MAX_GIFTS} eligible paid yearly subscribers,
+        ranked as described below. A trial signup alone does not reserve a gift.
       </>,
       <>
-        When the Promotion Period ends, NJDrive50 will display an “ended”
-        notice and stop accepting new claims. Claims submitted outside the
-        Promotion Period are not eligible.
+        After the Promotion Period ends, no new annual payments qualify.
+        Eligible subscribers must submit their complete claims by the published
+        claim deadline. NJDrive50 will stop accepting claims after that deadline.
+        If all {MAX_GIFTS} gift places are allocated earlier, NJDrive50 will
+        display a notice that the offer is fully allocated; eligible subscribers
+        may still submit their claims until the published claim deadline.
       </>,
     ],
   },
@@ -107,8 +112,10 @@ const sections: TermSection[] = [
       <>
         To be eligible, a claimant must: (a) be a legal resident of the United
         States and at least 18 years old at the time of claim; (b) hold an
-        eligible NJDrive50 yearly subscription purchased through Google Play;
-        and (c) provide a valid, deliverable U.S. shipping address.
+        eligible NJDrive50 yearly subscription purchased through Google Play,
+        with its first successful annual payment occurring during the Promotion
+        Period; and (c) provide a valid, deliverable U.S. shipping address.
+        Annual renewal payments do not qualify as first annual payments.
       </>,
       <>
         Employees, contractors, officers, directors, and agents of{" "}
@@ -131,13 +138,15 @@ const sections: TermSection[] = [
         Once the Promotion is open, to qualify an eligible person must: (a)
         hold an active eligible NJDrive50 yearly subscription purchased through
         Google Play; (b) complete any applicable free trial; (c) have the{" "}
-        {YEARLY_PRICE} yearly subscription payment successfully processed; and
-        (d) submit a complete and valid claim through the official{" "}
+        first {YEARLY_PRICE} yearly subscription payment successfully processed
+        during the Promotion Period; and (d) submit a complete and valid claim
+        through the official{" "}
         <Link href="/claim-zyropro" className={linkClasses}>
           NJDrive50 ZyroPro claim page
         </Link>{" "}
-        during the Promotion Period, including the required attestation of
-        U.S. legal residency, age, and subscription ownership.
+        by the published claim deadline, including the required attestation of
+        U.S. legal residency, age, and subscription ownership. Qualification is
+        subject to the {MAX_GIFTS}-gift limit and verification described below.
       </>,
       <>
         Monthly NJDrive50 subscriptions are not eligible for this Promotion,
@@ -151,23 +160,29 @@ const sections: TermSection[] = [
     ],
   },
   {
-    title: `First ${MAX_CLAIMS} valid eligible claims`,
+    title: `First ${MAX_GIFTS} eligible paid yearly subscribers`,
     paragraphs: [
       <>
-        Subject to verification, the first {MAX_CLAIMS} valid eligible claims
-        received by NJDrive50 during the Promotion Period qualify to receive
-        one ZyroPro dashboard mount. Receipt order is determined by NJDrive50’s
-        server-side timestamp when a complete claim is received, not by a
-        claimant’s device time, checkout time, subscription start time, or
-        trial start time. A complete claim that is later verified as valid and
-        eligible keeps its original receipt order.
+        Subject to verification, the first {MAX_GIFTS} eligible yearly
+        subscribers whose first qualifying annual payment succeeds during the
+        Promotion Period qualify for one ZyroPro magnetic phone holder each.
+        Order is determined by the successful payment time verified against
+        Google Play purchase records. It is not determined by claim submission
+        time, device time, trial start time, or checkout start time. For identical
+        verified payment times, the Google Play Order ID is used in ascending
+        alphanumeric order as a tie-breaker.
       </>,
       <>
-        Submitting a claim does not guarantee qualification or fulfillment. An
-        incomplete, invalid, ineligible, duplicate, or fraudulent claim does
-        not reserve a promotional mount or hold a place among the first{" "}
-        {MAX_CLAIMS} valid eligible claims. NJDrive50 will move to the next
-        valid eligible claim in receipt order.
+        Receiving a gift requires a complete claim by the published claim
+        deadline and approval after verification. A trial signup, incomplete
+        checkout, or claim without a qualifying paid subscription does not
+        reserve a gift. Duplicate, fraudulent, or otherwise ineligible purchases
+        do not occupy gift places. If an earlier qualifying subscriber fails to
+        submit a complete claim by the deadline, is disqualified, or has the
+        qualifying payment refunded or reversed before shipment, NJDrive50 may
+        offer that place to the next eligible paid yearly subscriber in verified
+        payment order who submitted a complete claim by the deadline. No more
+        than {MAX_GIFTS} gifts will be fulfilled.
       </>,
     ],
   },
@@ -175,7 +190,7 @@ const sections: TermSection[] = [
     title: "Claim limits",
     paragraphs: [
       <>
-        Limit one ZyroPro dashboard mount per person, qualifying paid Google
+        Limit one ZyroPro magnetic phone holder per person, qualifying paid Google
         Play yearly subscription transaction, email address, shipping address,
         and household. NJDrive50 may reject claims that attempt to evade this
         limit or otherwise abuse the Promotion.
@@ -186,15 +201,17 @@ const sections: TermSection[] = [
     title: "Promotional item",
     paragraphs: [
       <>
-        Each qualifying claimant may receive one ZyroPro dashboard mount at no
-        additional charge, including standard U.S. shipping. The mount is a
-        limited launch promotion and is not part of the NJDrive50 subscription
-        service, subscription price, or any recurring subscription benefit.
+        Each approved qualifying claimant receives one ZyroPro magnetic phone
+        holder, not a two-pack, at no additional charge, including standard U.S.
+        shipping. The color is randomly selected from black or silver.
+        Claimants cannot choose a color, and rose gold is not included in this
+        Promotion. This is a limited launch gift, not part of the NJDrive50
+        subscription service or any recurring subscription benefit.
       </>,
       <>
         The promotional item has no cash value, is not redeemable for cash or
         account credit, and may not be sold, transferred, or exchanged. If the
-        ZyroPro dashboard mount becomes unavailable, NJDrive50 may substitute
+        ZyroPro magnetic phone holder becomes unavailable, NJDrive50 may substitute
         an item of equal or greater retail value, except where prohibited by
         law.
       </>,
@@ -267,7 +284,7 @@ const sections: TermSection[] = [
         information, attempts multiple claims in violation of these Terms, or
         otherwise interferes with the fair operation of the Promotion.
         NJDrive50’s decisions regarding claim validity, eligibility,
-        verification, receipt order, and fulfillment are final to the extent
+        verification, payment order, and fulfillment are final to the extent
         permitted by law.
       </>,
     ],
@@ -367,7 +384,7 @@ export default function ZyroProPromotionTermsPage() {
             </div>
 
             <h1 className="mt-4 text-3xl font-extrabold tracking-tight sm:text-4xl">
-              NJDrive50 ZyroPro Dashboard Mount Launch Promotion
+              NJDrive50 ZyroPro Phone Holder Launch Promotion
             </h1>
 
             <p className="mt-3 text-sm leading-6 text-[#08194A]/60">
@@ -378,14 +395,15 @@ export default function ZyroProPromotionTermsPage() {
               <span className="font-bold text-[#08194A]">Quick summary:</span>{" "}
               This promotion is not open yet, and NJDrive50 is not accepting
               claims. Start and end dates will be published on this page before
-              claims open. When it opens, the first {MAX_CLAIMS} valid eligible
-              claims received during the Promotion Period may receive one
-              ZyroPro dashboard mount. You must be a U.S. legal resident age 18
-              or older, any applicable free trial must end, and your first{" "}
-              {YEARLY_PRICE} yearly payment must successfully process before
-              you submit a claim. Yearly subscriptions only; monthly
-              subscriptions are not eligible. Google Play is not a sponsor of
-              this Promotion.
+              launch, together with a claim deadline. When it opens, the first{" "}
+              {MAX_GIFTS} eligible yearly subscribers whose first {YEARLY_PRICE}
+              {" "}annual payment succeeds during the Promotion Period qualify
+              for one free ZyroPro magnetic phone holder, subject to an approved
+              claim submitted by the deadline. Black or silver is randomly
+              selected; no color choice. Standard U.S. shipping is included.
+              U.S. legal residents age 18+ only. A trial signup alone does not
+              reserve a gift. Monthly subscriptions do not qualify. Google Play
+              is not a sponsor of this Promotion.
             </div>
           </header>
 

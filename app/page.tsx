@@ -3,12 +3,14 @@ import LandingPageClient from "./LandingPageClient"
 
 const PAGE_URL = "https://www.njdrive50.com"
 const OG_IMAGE_URL = `${PAGE_URL}/og-image.png`
+const GOOGLE_PLAY_URL =
+  "https://play.google.com/store/apps/details?id=com.njdrive50.app"
 
 const metaTitle =
   "NJDrive50 | New Jersey Driving Log App for Parents and Teen Drivers"
 
 const metaDescription =
-  "NJDrive50 is a New Jersey driving log app designed to help parents and teens organize supervised driving hours, nighttime progress, permit milestones, and BA-CSD preparation."
+  "Track New Jersey supervised driving hours, day and night progress, permit milestones, and BA-CSD preparation with NJDrive50 for Android. Available on Google Play."
 
 export const metadata: Metadata = {
   title: metaTitle,
@@ -102,17 +104,17 @@ const faqs = [
   {
     question: "Will NJDrive50 work on Android?",
     answer:
-      "Yes. NJDrive50 has a Google Play listing. An updated subscription version has been approved and is being prepared for release. Check Google Play for the version and price currently offered.",
+      "Yes. NJDrive50 is available for Android on Google Play in the United States. Use the Google Play download buttons on this page to view the listing and check compatibility with your device. Premium features require a subscription purchased inside the Android app.",
   },
   {
     question: "What are the NJDrive50 subscription options?",
     answer:
-      "The approved update offers $4.99 monthly and $29.99 yearly subscriptions through Google Play inside the Android app. Eligible new subscribers may receive a 7-day free trial on either plan. Google Play displays the offer, final price, billing period, and cancellation terms before you subscribe. The updated subscription version is pending release.",
+      "NJDrive50 offers $4.99 monthly and $29.99 yearly subscriptions through Google Play inside the Android app. Eligible new subscribers may receive a 7-day free trial on either plan. If a trial is offered, the selected plan is billed when the trial ends unless you cancel first. Subscriptions renew monthly or yearly until canceled through Google Play. Google Play displays your eligible offer, final price, billing period, and cancellation terms before you subscribe. This website does not process payments. Uninstalling the app does not cancel your subscription.",
   },
   {
     question: "How does the ZyroPro launch promotion work?",
     answer:
-      "The promotion is not open yet, and the start and end dates will be posted on the ZyroPro Promotion Terms page before claims open. Once it opens, eligible yearly subscribers may submit a claim after any applicable free trial ends and the first $29.99 yearly payment succeeds. NJDrive50 manually reviews claims, and the first 50 valid eligible claims may receive one ZyroPro dashboard mount. Monthly plans do not qualify. Submission does not guarantee a mount.",
+      "The promotion and claim form are not open yet. Start and end dates will be posted on the ZyroPro Promotion Terms page before claims open. Once it opens, the first 50 eligible yearly NJDrive50 subscribers whose first $29.99 annual payment succeeds during the promotion can claim one free ZyroPro magnetic phone holder, subject to claim approval. Submit a claim after any applicable free trial ends and the first annual payment succeeds. NJDrive50 manually reviews claims to confirm eligibility. A trial signup alone does not reserve a gift. Black or silver is randomly selected; recipients cannot choose a color. Monthly plans do not qualify. U.S. residents 18+ only. One per eligible order and household. NJDrive50 offers and fulfills the promotion, not Google Play. Read the promotion terms for full eligibility and claim details.",
   },
 ]
 
@@ -134,12 +136,12 @@ const structuredData = {
       "@id": `${PAGE_URL}#softwareapp`,
       name: "NJDrive50",
       url: PAGE_URL,
+      downloadUrl: GOOGLE_PLAY_URL,
+      installUrl: GOOGLE_PLAY_URL,
       applicationCategory: "LifestyleApplication",
       operatingSystem: "Android",
-      description:
-        "NJDrive50 is a New Jersey driving log app designed to help families organize supervised driving hours, nighttime progress, permit dates, and BA-CSD preparation.",
+      description: metaDescription,
       image: OG_IMAGE_URL,
-      screenshot: OG_IMAGE_URL,
       areaServed: {
         "@type": "State",
         name: "New Jersey",

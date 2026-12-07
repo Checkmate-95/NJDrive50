@@ -22,7 +22,7 @@ const US_STATES: [string, string][] = [
 const ORDER_ID_RE = /^GPA\.\d{4}-\d{4}-\d{4}-\d{5}(\.\.\d+)?$/
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 const ZIP_RE = /^\d{5}(-\d{4})?$/
-const MAX_CLAIMS = 50
+const MAX_GIFTS = 50
 const TERMS_HREF = "/zyropro-promotion-terms"
 const SUPPORT_EMAIL = "support@njdrive50.com"
 const SUPPORT_HREF = "mailto:" + SUPPORT_EMAIL
@@ -123,17 +123,38 @@ export default function ClaimZyroProPage() {
   useEffect(() => {
     let cancelled = false
 
-    fetch("/api/claim-zyropro", { cache: "no-store" })
-      .then((response) => response.json())
-      .then((data: { open?: boolean; reason?: string; message?: string }) => {
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 15000)
+
+    fetch("/api/claim-zyropro", {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Promotion status unavailable")
+        const data: unknown = await response.json()
+        if (
+          !data ||
+          typeof data !== "object" ||
+          !("open" in data) ||
+          typeof data.open !== "boolean"
+        ) {
+          throw new Error("Invalid promotion status")
+        }
+        return data as { open: boolean; reason?: unknown; message?: unknown }
+      })
+      .then((data) => {
         if (cancelled) return
-        if (data?.open === true) {
+        if (data.open) {
           setPromo({ state: "open" })
         } else {
           setPromo({
             state: "closed",
-            reason: data?.reason ?? "disabled",
-            message: data?.message ?? DEFAULT_CLOSED_MESSAGE,
+            reason: typeof data.reason === "string" ? data.reason : "disabled",
+            message:
+              typeof data.message === "string"
+                ? data.message
+                : DEFAULT_CLOSED_MESSAGE,
           })
         }
       })
@@ -148,9 +169,12 @@ export default function ClaimZyroProPage() {
           })
         }
       })
+      .finally(() => window.clearTimeout(timeout))
 
     return () => {
       cancelled = true
+      window.clearTimeout(timeout)
+      controller.abort()
     }
   }, [])
 
@@ -228,7 +252,7 @@ export default function ClaimZyroProPage() {
       return
     }
 
-    if (submitting) return
+    if (submitting || promo.state !== "open") return
 
     setErrorMessage("")
     setSubmitting(true)
@@ -315,8 +339,8 @@ export default function ClaimZyroProPage() {
 
           {content.comingSoon ? (
             <p className="mt-3 text-sm leading-6 text-[#08194A]/70">
-              The start and end dates will be posted on the Promotion Terms
-              page before claims open. Questions? Contact <SupportEmailLink />.
+              The start and end dates, time zone, and claim deadline will be
+              posted on the Promotion Terms page before claims open. Questions? Contact <SupportEmailLink />.
             </p>
           ) : (
             <p className="mt-3 text-sm leading-6 text-[#08194A]/70">
@@ -349,13 +373,16 @@ export default function ClaimZyroProPage() {
           {claimId ? ` (reference ${claimId})` : ""}. We will verify your
           eligibility, including your yearly NJDrive50 subscription,
           completion of any applicable free trial, successful first $29.99
-          yearly payment, and claim order, then email you with your claim
-          status.
+          yearly payment during the Promotion Period, and your place in
+          verified payment order, then email you with your claim status.
         </div>
 
         <p className="mt-4 text-sm leading-6 text-[#08194A]/60">
-          Submission does not guarantee qualification or shipment. The promotion
-          is limited to the first {MAX_CLAIMS} valid eligible claims received.
+          Submission is not approval. The gift is limited to the first{" "}
+          {MAX_GIFTS} eligible paid yearly subscribers, ranked by verified first
+          annual payment time, not claim submission time. Each approved recipient
+          receives one holder, with black or silver randomly selected. No color
+          choice. See the Promotion Terms for the claim deadline and full rules.
         </p>
       </PageShell>
     )
@@ -369,7 +396,7 @@ export default function ClaimZyroProPage() {
         </div>
 
         <h1 className="mt-4 text-2xl font-extrabold tracking-tight sm:text-3xl">
-          Submit a ZyroPro dashboard mount claim
+          Submit a ZyroPro magnetic phone holder claim
         </h1>
 
         <p className="mt-3 text-sm leading-6 text-[#08194A]/70">
@@ -383,14 +410,18 @@ export default function ClaimZyroProPage() {
 
           <ul className="mt-2 list-disc space-y-2 pl-5">
             <li>
-              Limited to the first {MAX_CLAIMS} valid eligible claims received,
-              based on server receipt time. One claim per person, yearly order,
-              email address, shipping address, and household.
+              Limited to the first {MAX_GIFTS} eligible yearly subscribers whose
+              first annual payment succeeds during the Promotion Period. Order is
+              based on verified successful payment time, not claim submission
+              time. One gift per person, yearly order, email address, shipping
+              address, and household.
             </li>
             <li>
               Any free trial that applies to your subscription must have ended,
               and your first $29.99 yearly subscription payment must have
-              successfully processed.
+              successfully processed during the Promotion Period. A trial signup
+              alone does not reserve a gift. Annual renewals do not qualify as
+              first annual payments.
             </li>
             <li>
               You must be a U.S. legal resident, 18 or older, and the holder of
@@ -401,8 +432,14 @@ export default function ClaimZyroProPage() {
               address.
             </li>
             <li>
+              Submit a complete claim by the deadline in the Promotion Terms.
               NJDrive50 reviews each claim and verifies eligibility before
               approval or fulfillment.
+            </li>
+            <li>
+              Each approved recipient receives one ZyroPro magnetic phone holder,
+              with black or silver randomly selected. Color cannot be chosen.
+              Standard U.S. shipping is included.
             </li>
           </ul>
 
@@ -664,7 +701,7 @@ export default function ClaimZyroProPage() {
           <p className="text-xs leading-5 text-[#08194A]/60">
             By submitting this claim, you authorize NJDrive50 to use the
             information you provide to review eligibility, contact you about the
-            promotion, prevent fraud, and ship the mount if your claim qualifies.
+            promotion, prevent fraud, and ship the holder if your claim qualifies.
             See our{" "}
             <Link
               href="/privacy"

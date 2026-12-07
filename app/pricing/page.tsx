@@ -1,21 +1,16 @@
 import type { Metadata } from "next"
 import Link from "next/link"
+import Image from "next/image"
 
 const PLAY_URL = "https://play.google.com/store/apps/details?id=com.njdrive50.app"
 const MANAGE_URL = "https://play.google.com/store/account/subscriptions"
 const TERMS_URL = "/zyropro-promotion-terms"
 const CLAIM_URL = "/claim-zyropro"
 
-// Set this in Vercel Production only after the subscription update is live
-// in Play Console (app pricing is already set to Free), then redeploy.
-const BILLING_LIVE = process.env.NJDRIVE50_BILLING_LIVE === "true"
-
-// The claim API must use the same ZYROPRO_PROMO_OPEN setting, and the promotion
-// dates must be published in the terms before this is set to "true".
-// This value is read at build time: redeploy after changing it, and set it back
-// to false and redeploy when the promotion ends.
-const PROMO_OPEN =
-  BILLING_LIVE && process.env.ZYROPRO_PROMO_OPEN === "true"
+// Keep ZYROPRO_PROMO_OPEN=false until the claim form/API and promotion terms
+// have been checked. Use the same setting for the claim API. Redeploy after
+// changing this build-time value, including when the promotion ends.
+const PROMO_OPEN = process.env.ZYROPRO_PROMO_OPEN === "true"
 
 export const metadata: Metadata = {
   title: "Pricing | NJDrive50",
@@ -32,7 +27,7 @@ const plans = [
     badge: "Flexible",
     featured: false,
     details:
-      "Eligible new subscribers may receive a 7-day free trial. If offered, $4.99 is billed when the trial ends unless you cancel first. Renews monthly until canceled through Google Play.",
+      "Eligible new subscribers may receive a 7-day free trial. If offered, $4.99 is billed when the trial ends unless you cancel first. Without a trial, payment is due when you subscribe. Renews monthly until canceled through Google Play.",
     features: [
       "Track supervised driving hours",
       "Keep day and night hours organized",
@@ -47,14 +42,14 @@ const plans = [
     badge: "Best value",
     featured: true,
     details:
-      "Eligible new subscribers may receive a 7-day free trial. If offered, $29.99 is billed when the trial ends unless you cancel first. Renews yearly until canceled through Google Play.",
+      "Eligible new subscribers may receive a 7-day free trial. If offered, $29.99 is billed when the trial ends unless you cancel first. Without a trial, payment is due when you subscribe. Renews yearly until canceled through Google Play.",
     features: [
       "Everything in the monthly plan",
       "One year of premium access",
       "Parent and teen progress tools",
       PROMO_OPEN
         ? "Eligible for the limited ZyroPro promotion"
-        : "Eligible for the ZyroPro launch promotion when it opens",
+        : "Upcoming ZyroPro gift offer; eligibility terms apply",
     ],
   },
 ]
@@ -81,7 +76,7 @@ const faqs = [
       PROMO_OPEN
         ? "The promotion is open."
         : "The promotion is not open yet, and the start and end dates will be posted on the promotion terms page before claims open."
-    } After any applicable free trial ends and the first $29.99 yearly payment succeeds, an eligible yearly subscriber may submit a claim. NJDrive50 manually reviews claims, and the first 50 valid eligible claims may receive one ZyroPro dashboard mount. Submitting a claim does not guarantee a mount. Monthly subscribers do not qualify. Read the full promotion terms for limits and eligibility rules.`,
+    } The first 50 eligible yearly NJDrive50 subscribers whose first $29.99 annual payment succeeds during the promotion can claim one free ZyroPro magnetic phone holder, subject to claim approval. Submit your claim after any applicable free trial ends and your first annual payment succeeds. NJDrive50 manually reviews claims to confirm eligibility. A trial signup alone does not reserve a gift. Black or silver is randomly selected; recipients cannot choose a color. Monthly subscriptions do not qualify. U.S. residents 18+ only. One per eligible order and household. NJDrive50 offers and fulfills the promotion, not Google Play. Read the full promotion terms for dates and eligibility rules.`,
   },
 ]
 
@@ -114,13 +109,18 @@ export default function PricingPage() {
           </p>
         </header>
 
-        {!BILLING_LIVE && (
-          <div className="rounded-2xl border border-[#38BDF8]/30 bg-[#EAF8FF] px-5 py-4 text-sm leading-6">
-            <strong>Subscription update approved; launch pending.</strong> The
-            plans below describe the upcoming subscription options. Check back
-            when the update is released for purchase through Google Play.
-          </div>
-        )}
+        <div className="flex flex-col gap-4 rounded-2xl border border-[#38BDF8]/30 bg-[#EAF8FF] px-5 py-4 text-sm leading-6 sm:flex-row sm:items-center sm:justify-between">
+          <p>
+            <strong>NJDrive50 is available on Google Play.</strong> Download the
+            Android app, then choose your subscription inside the app.
+          </p>
+          <a
+            href={PLAY_URL}
+            className="inline-flex min-h-[48px] shrink-0 items-center justify-center rounded-xl bg-[#08194A] px-5 py-3 text-center text-sm font-extrabold text-white transition hover:bg-[#142D66] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#08194A] focus-visible:ring-offset-2"
+          >
+            Get it on Google Play
+          </a>
+        </div>
 
         <section
           aria-label="Subscription plans"
@@ -129,7 +129,7 @@ export default function PricingPage() {
           {plans.map((plan) => (
             <article
               key={plan.name}
-              className={`rounded-[28px] border p-6 shadow-[0_16px_40px_rgba(8,25,74,0.09)] ${
+              className={`flex flex-col rounded-[28px] border p-6 shadow-[0_16px_40px_rgba(8,25,74,0.09)] ${
                 plan.featured
                   ? "border-[#08194A] bg-[#08194A] text-white"
                   : "border-[#08194A]/10 bg-white"
@@ -159,7 +159,7 @@ export default function PricingPage() {
                   Monthly plans do not qualify for the ZyroPro promotion.
                 </p>
               )}
-              <ul className="mt-6 space-y-3 border-t border-current/10 pt-5 text-sm">
+              <ul className="mt-6 flex-1 space-y-3 border-t border-current/10 pt-5 text-sm">
                 {plan.features.map((feature) => (
                   <li key={feature} className="flex gap-3">
                     <span aria-hidden="true">✓</span>
@@ -167,18 +167,16 @@ export default function PricingPage() {
                   </li>
                 ))}
               </ul>
-              {BILLING_LIVE && (
-                <a
+              <a
                   href={PLAY_URL}
-                  className={`mt-7 inline-flex min-h-[48px] w-full items-center justify-center rounded-xl px-5 py-3 text-sm font-extrabold ${
+                  className={`mt-7 inline-flex min-h-[48px] w-full items-center justify-center rounded-xl px-5 py-3 text-center text-sm font-extrabold transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] focus-visible:ring-offset-2 ${
                     plan.featured
                       ? "bg-[#F9C80E] text-[#08194A]"
                       : "bg-[#08194A] text-white"
                   }`}
                 >
-                  Get NJDrive50 on Google Play
-                </a>
-              )}
+                  Get the app to subscribe
+              </a>
             </article>
           ))}
         </section>
@@ -194,22 +192,39 @@ export default function PricingPage() {
               Yearly launch promotion · {PROMO_OPEN ? "Open" : "Coming soon"}
             </p>
             <h2 className="mt-3 text-2xl font-extrabold text-[#F9C80E] sm:text-3xl">
-              A chance to claim a free ZyroPro dashboard mount
+              {PROMO_OPEN
+                ? "Free ZyroPro phone holder for the first 50 eligible yearly subscribers"
+                : "Coming soon: a free ZyroPro phone holder"}
             </h2>
-            <p className="mt-2 text-xs text-white/55">
-              Updated September 2026
-            </p>
+            {!PROMO_OPEN && (
+              <p className="mt-3 text-sm font-semibold leading-6 text-white/80">
+                Preview of our upcoming gift offer. Claims are not open yet.
+              </p>
+            )}
+            <div className="mt-6 overflow-hidden rounded-2xl border border-white/15 bg-[#020617]">
+              <Image
+                src="/zyropro-launch-bonus.png"
+                alt="NJDrive50 yearly subscriber gift: one ZyroPro magnetic phone holder, black or silver randomly selected. Paid annual subscription and approved claim required; terms apply."
+                width={1672}
+                height={941}
+                sizes="(max-width: 640px) calc(100vw - 80px), (max-width: 1152px) calc(100vw - 96px), 1056px"
+                className="h-auto w-full"
+              />
+            </div>
             <p className="mt-4 text-sm leading-7 text-white/75">
-              The first 50 valid eligible claims from yearly subscribers may
-              receive one ZyroPro dashboard mount after any applicable free
-              trial ends and the first $29.99 yearly payment succeeds. Monthly
-              subscriptions do not qualify.
+              A free ZyroPro magnetic phone holder for the first 50 eligible
+              yearly NJDrive50 subscribers whose first $29.99 annual payment
+              succeeds during the promotion. A claim and approval are required.
+              Submit your claim after any applicable free trial ends and your
+              first annual payment succeeds. Monthly subscriptions do not qualify.
+              Each approved recipient receives one phone holder, with black or
+              silver randomly selected. Color cannot be chosen.
             </p>
             <p className="mt-3 text-xs leading-6 text-white/60">
               U.S. residents 18+ only. One per eligible order and household.
-              Claims are reviewed manually. Submission does not guarantee a
-              mount. NJDrive50 offers and fulfills the promotion, not Google
-              Play.{" "}
+              Claims are reviewed manually to confirm eligibility. A trial signup
+              alone does not reserve a gift. NJDrive50 offers and fulfills the
+              promotion, not Google Play.{" "}
               {PROMO_OPEN
                 ? "See the terms for dates and complete eligibility rules."
                 : "Start and end dates will be posted in the promotion terms before claims open."}

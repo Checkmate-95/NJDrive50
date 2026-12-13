@@ -14,7 +14,7 @@ const MANUAL_URL =
 
 type Question = (typeof QUESTIONS)[number]
 
-type TestMode = "part1" | "part2" | "full"
+type TestMode = "part1" | "part2" | "part3" | "part4" | "full"
 
 type Confirmation = "restart" | "switch" | null
 
@@ -29,19 +29,31 @@ const MODES: Record<
 > = {
   part1: {
     label: "Part 1",
-    description: "First half of the question bank",
+    description: "Practice questions 1–25",
     count: 25,
     slice: [0, 25],
   },
   part2: {
     label: "Part 2",
-    description: "Second half of the question bank",
+    description: "Practice questions 26–50",
     count: 25,
     slice: [25, 50],
   },
+  part3: {
+    label: "Part 3",
+    description: "Practice questions 51–75",
+    count: 25,
+    slice: [50, 75],
+  },
+  part4: {
+    label: "Part 4",
+    description: "Practice questions 76–100",
+    count: 25,
+    slice: [75, 100],
+  },
   full: {
-    label: "Full round",
-    description: "Practice all 50 questions",
+    label: "Mixed 50-question round",
+    description: "50 questions drawn from the entire bank",
     count: 50,
   },
 }
@@ -169,6 +181,19 @@ const goldButton =
 
 const secondaryButton =
   "inline-flex min-h-12 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-3 text-center text-sm font-bold text-[#08194A] transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#08194A] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+
+function QuestionSource({ question }: { question: Question }) {
+  return (
+    <a
+      href={question.source?.url ?? MANUAL_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="mt-3 inline-block text-xs font-bold leading-6 text-[#08194A] underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#08194A]"
+    >
+      Study reference: {question.source?.title ?? "Official NJ Driver Manual"}
+    </a>
+  )
+}
 
 export default function PracticeTestPanel() {
   const [{ session, confirmation }, dispatch] =
@@ -429,9 +454,11 @@ export default function PracticeTestPanel() {
               <div className="mt-3 space-y-3">
                 {(
                   [
+                    "full",
                     "part1",
                     "part2",
-                    "full",
+                    "part3",
+                    "part4",
                   ] as TestMode[]
                 ).map((mode) => {
                   const config = MODES[mode]
@@ -491,11 +518,11 @@ export default function PracticeTestPanel() {
                 </h3>
 
                 <p className="mt-2 text-sm leading-6 text-slate-600">
-                  Questions and answer choices are
-                  shuffled each round. Read the
-                  explanations to build understanding
-                  instead of memorizing answer
-                  positions.
+                  Each part uses a separate group of 25 questions.
+                  The mixed round draws 50 questions from the entire bank.
+                  Questions and answer choices are shuffled each round.
+                  Repeats are possible between mixed rounds. Read the
+                  explanations instead of memorizing answer positions.
                 </p>
               </div>
             </>
@@ -626,6 +653,7 @@ export default function PracticeTestPanel() {
                         <p className="mt-2 text-sm leading-6 text-slate-600">
                           {question.explanation}
                         </p>
+                        <QuestionSource question={question} />
                       </details>
                     ),
                   )}
@@ -790,6 +818,7 @@ export default function PracticeTestPanel() {
                     <p className="mt-2 text-sm leading-7 text-slate-700">
                       {current.explanation}
                     </p>
+                    <QuestionSource question={current} />
                   </div>
 
                   <button

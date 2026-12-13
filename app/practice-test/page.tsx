@@ -5,10 +5,13 @@ import PracticeTestPanel from "@/src/screens/PracticeTestPanel"
 const SITE_URL = "https://www.njdrive50.com"
 const PAGE_URL = `${SITE_URL}/practice-test`
 
-const PAGE_TITLE = "Free NJ Permit Practice Test (2026) | NJDrive50"
+const PAGE_TITLE = "Free NJ Permit Practice Test: 100 Questions | NJDrive50"
+const UPDATED_DATE = "2026-12-13"
+const UPDATED_LABEL = "December 13, 2026"
+const PLAY_URL = "https://play.google.com/store/apps/details?id=com.njdrive50.app"
 
 const PAGE_DESCRIPTION =
-  "Prepare for the NJ MVC permit test with 50 free practice questions, shuffled answers, and instant explanations. Choose a 25- or 50-question round. No sign-up."
+  "Practice from 100 free NJ permit questions with explanations and mistake review. Choose four 25-question parts or a mixed 50-question round. No sign-up."
 
 const MANUAL_URL =
   "https://www.nj.gov/mvc/pdf/license/drivermanual.pdf"
@@ -76,7 +79,7 @@ const FAQS = [
   {
     question: "What practice rounds can I take?",
     answer:
-      "Choose Part 1 for the first 25 questions, Part 2 for the second 25, or the full 50-question round. Questions and answer choices are shuffled when a round starts. All rounds use the same 50-question bank.",
+      "Our bank contains 100 questions. Parts 1, 2, 3, and 4 each use a separate group of 25 questions. The mixed round draws 50 questions from the entire bank. Questions and answer choices are shuffled each round. Mixed rounds can include questions you have seen before.",
   },
   {
     question: "Are these the actual MVC exam questions?",
@@ -129,7 +132,7 @@ const STUDY_STEPS = [
   {
     title: "Choose your round",
     text:
-      "Start with a 25-question round or take all 50 questions. Work at your own pace and read every question carefully.",
+      "Work through the four 25-question parts to cover the bank, or choose a mixed 50-question round. Read carefully and work at your own pace.",
   },
   {
     title: "Learn from each answer",
@@ -143,36 +146,114 @@ const STUDY_STEPS = [
   },
 ] as const
 
-const SAMPLE_QUESTIONS = [
+// Study examples are independent explanations, not additional quiz-bank entries.
+// PDF fragments use physical PDF page numbers in the linked manual edition.
+const STUDY_GROUPS = [
   {
-    question:
-      "What should you do at a flashing red traffic signal?",
-    answer:
-      "Come to a complete stop and proceed when safe.",
-    explanation:
-      "Treat a flashing red signal like a stop sign. Check the intersection and yield as required before continuing.",
+    "id": "road-signs",
+    "title": "Road signs and traffic signals",
+    "intro": "Learn what signs and signals require before choosing an answer. Review the meaning of the signal, then decide when it is safe to proceed.",
+    "items": [
+      {
+        "question": "How should you respond to a flashing red intersection signal?",
+        "answer": "Make a complete stop, then proceed only when safe.",
+        "explanation": "Yield to pedestrians and traffic after stopping. A flashing red intersection signal is not permission to roll through.",
+        "page": 214,
+        "section": "Chapter 11: Flashing red light"
+      },
+      {
+        "question": "What does the eight-sided red sign tell you to do?",
+        "answer": "Stop.",
+        "explanation": "The octagonal shape is reserved for stop signs. Recognizing the shape helps you identify the instruction even before reading the lettering.",
+        "page": 216,
+        "section": "Chapter 11: Traffic signs"
+      },
+      {
+        "question": "Does a flashing yellow signal require the same response as a flashing red signal?",
+        "answer": "No. Slow down and proceed carefully at flashing yellow.",
+        "explanation": "Flashing red requires a stop. Flashing yellow warns you to use caution as you proceed.",
+        "page": 214,
+        "section": "Chapter 11: Flashing amber/yellow light"
+      },
+      {
+        "question": "What should you do when every light at an intersection is out and no one is directing traffic?",
+        "answer": "Stop and treat the intersection as a four-way stop.",
+        "explanation": "An unlit signal does not give either road automatic priority. Check for conflicting traffic before continuing.",
+        "page": 215,
+        "section": "Chapter 11: Unlit signal"
+      }
+    ]
   },
   {
-    question:
-      "What does a red, eight-sided road sign mean?",
-    answer: "Stop.",
-    explanation:
-      "An octagonal red sign is a stop sign. Make a complete stop rather than rolling through the intersection.",
+    "id": "safe-driving",
+    "title": "Safe driving, spacing, and stopping",
+    "intro": "Think about the space and time needed to react. Weather, visibility, and people near the road can require more caution than the posted speed alone suggests.",
+    "items": [
+      {
+        "question": "Which headlight setting should you use in fog?",
+        "answer": "Low beams.",
+        "explanation": "Reduce speed as visibility drops. High beams can increase glare rather than improve your view through fog.",
+        "page": 101,
+        "section": "Chapter 5: Road conditions — Fog"
+      },
+      {
+        "question": "How can you check your following gap in good conditions?",
+        "answer": "Use the three-seconds-plus rule.",
+        "explanation": "Choose a fixed roadside object. After the vehicle ahead passes it, allow at least three seconds before reaching it. Increase the interval in poor conditions.",
+        "page": 97,
+        "section": "Chapter 5: Three seconds-plus rule"
+      },
+      {
+        "question": "Away from a school, a bus stops with red lights flashing on an undivided two-lane road. How far back must drivers stop?",
+        "answer": "At least 25 feet away, in either direction.",
+        "explanation": "Painted lane lines do not create a divided-highway exception. Different instructions apply on the opposite side of a raised median and when a bus stops directly in front of a school.",
+        "page": 79,
+        "section": "Chapter 4: Stop for school buses"
+      },
+      {
+        "question": "When parking downhill next to a curb, how should you position the front wheels?",
+        "answer": "Turn the wheels toward the curb and set the parking brake.",
+        "explanation": "The curb can help prevent the vehicle from rolling into the road. The wheel direction changes when parking uphill beside a curb.",
+        "page": 59,
+        "section": "Chapter 3: Parking"
+      }
+    ]
   },
   {
-    question:
-      "Which headlights should you use when driving in fog?",
-    answer: "Low beams.",
-    explanation:
-      "High beams can reflect back through fog and increase glare. Reduce your speed and use low beams.",
-  },
-  {
-    question:
-      "When parking downhill beside a curb, which way should the front wheels face?",
-    answer: "Toward the curb.",
-    explanation:
-      "Turning the wheels into the curb helps keep the vehicle from rolling into the roadway if it moves. Set the parking brake as well.",
-  },
+    "id": "permit-rules",
+    "title": "NJ permits and supervised driving",
+    "intro": "Distinguish the special learner permit, examination permit, and probationary license. Age and permit type matter when applying New Jersey restrictions.",
+    "items": [
+      {
+        "question": "Who qualifies to supervise an NJ permit holder from the front seat?",
+        "answer": "An adult at least 21 with a valid NJ license and at least three years of driving experience.",
+        "explanation": "A licensed friend does not automatically qualify. Check the supervisor’s age, license, and experience before the drive.",
+        "page": 20,
+        "section": "Chapter 1: Permit restrictions"
+      },
+      {
+        "question": "Can a parent authorize hands-free phone use for an under-21 GDL permit holder?",
+        "answer": "No. The restriction includes hands-free phone use.",
+        "explanation": "A supervisor’s permission does not remove the device restriction. Follow the permit rules throughout practice.",
+        "page": 20,
+        "section": "Chapter 1: Permit restrictions"
+      },
+      {
+        "question": "What hours are prohibited for a special learner permit holder?",
+        "answer": "Driving between 11:01 p.m. and 5:00 a.m.",
+        "explanation": "Having an adult in the front seat does not remove this nighttime restriction. Plan practice drives within the permitted hours.",
+        "page": 20,
+        "section": "Chapter 1: Special learner permit restrictions"
+      },
+      {
+        "question": "Must the permit holder’s passengers wear seat belts?",
+        "answer": "Yes. The permit holder and all passengers must buckle up.",
+        "explanation": "Passenger limits and seat-belt requirements are separate rules. A permitted passenger still needs a seat belt.",
+        "page": 20,
+        "section": "Chapter 1: Permit restrictions"
+      }
+    ]
+  }
 ] as const
 
 const structuredData = {
@@ -191,7 +272,7 @@ const structuredData = {
       url: PAGE_URL,
       name: PAGE_TITLE,
       description: PAGE_DESCRIPTION,
-      dateModified: "2026-12-06",
+      dateModified: UPDATED_DATE,
       inLanguage: "en-US",
       isAccessibleForFree: true,
       publisher: {
@@ -325,8 +406,8 @@ export default function PublicPracticeTestPage() {
 
               <h1 className="mt-3 max-w-3xl text-3xl font-black leading-tight tracking-tight sm:text-4xl lg:text-5xl">
                 Free NJ Permit Practice Test{" "}
-                <span className="text-[#f9c80e]">
-                  (2026)
+                <span className="mt-2 block text-xl text-[#f9c80e] sm:text-2xl">
+                  100 practice questions with explanations
                 </span>
               </h1>
 
@@ -334,16 +415,16 @@ export default function PublicPracticeTestPage() {
                 <span className="font-bold text-white">
                   Build confidence before test day.
                 </span>{" "}
-                Practice with 50 free NJ-focused questions,
-                instant explanations, and 25- or 50-question
-                rounds. Understand the rules and discover what
+                Practice from a bank of 100 free NJ-focused questions,
+                instant explanations, four 25-question parts, and a mixed
+                50-question round. Understand the rules and discover what
                 you need to review before your MVC knowledge
                 test.
               </p>
 
               <ul className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-xs font-bold text-slate-200 sm:text-sm">
                 <li>No sign-up</li>
-                <li>25- or 50-question rounds</li>
+                <li>100 questions · 25- or 50-question rounds</li>
                 <li>Free results and explanations</li>
               </ul>
             </div>
@@ -384,8 +465,10 @@ export default function PublicPracticeTestPage() {
               href="#sample-questions"
               className="underline underline-offset-4"
             >
-              Sample questions
+              Questions and answers
             </a>
+            <a href="#road-signs" className="underline underline-offset-4">Road signs</a>
+            <a href="#permit-rules" className="underline underline-offset-4">NJ permit rules</a>
             <a
               href="#study-plan"
               className="underline underline-offset-4"
@@ -448,10 +531,15 @@ export default function PublicPracticeTestPage() {
                 </ul>
 
                 <a
-                  href="/pricing"
+                  href={PLAY_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className={`${goldButton} mt-5 w-full`}
                 >
-                  Explore NJDrive50 app plans
+                  Get NJDrive50 on Google Play
+                </a>
+                <a href="/pricing" className={`${textLink} mt-3 block text-center text-sm`}>
+                  Compare app plans and subscription terms
                 </a>
 
                 <p className="mt-3 text-xs leading-5 text-slate-500">
@@ -540,7 +628,7 @@ export default function PublicPracticeTestPage() {
               >
                 official sample knowledge test
               </a>
-              . Our full practice round has 50 questions.
+              . Our mixed practice round draws 50 questions from the 100-question bank.
               In a shorter 25-question round, 20 correct
               answers reaches the same 80% practice target.
             </p>
@@ -567,89 +655,86 @@ export default function PublicPracticeTestPage() {
             </p>
           </SectionCard>
 
-          <div className="grid items-start gap-6 lg:grid-cols-2">
-            <SectionCard
-              id="sample-questions"
-              title="NJ permit practice questions and answers"
-            >
-              <p className="text-sm leading-7 text-slate-600">
-                Use these study examples before or after your
-                round. Open a question to see the answer and
-                explanation.
+          <SectionCard id="sample-questions" title="NJ permit practice questions and answers">
+            <p className="text-sm leading-7 text-slate-600">
+              Review these 12 study examples without starting a round. Each answer includes
+              an explanation and a link to the relevant section of the official NJ Driver
+              Manual. Use them alongside the full manual, then check your understanding in a practice round.
+            </p>
+            <p className="mt-3 text-xs leading-6 text-slate-500">
+              These study examples were checked against the linked manual on{" "}
+              <time dateTime={UPDATED_DATE}>{UPDATED_LABEL}</time>.
+              PDF page links refer to that edition; page numbers may shift when MVC revises it.
+            </p>
+            <nav aria-label="Study topics" className="mt-4 flex flex-wrap gap-3 text-sm">
+              {STUDY_GROUPS.map((group) => (
+                <a key={group.id} href={`#${group.id}`} className={textLink}>{group.title}</a>
+              ))}
+            </nav>
+            <div className="mt-6 space-y-8">
+              {STUDY_GROUPS.map((group) => (
+                <section key={group.id} id={group.id} aria-labelledby={`${group.id}-title`} className="scroll-mt-6">
+                  <h3 id={`${group.id}-title`} className="text-xl font-black">{group.title}</h3>
+                  <p className="mt-2 text-sm leading-7 text-slate-600">{group.intro}</p>
+                  <div className="mt-4 grid items-start gap-4 md:grid-cols-2">
+                    {group.items.map((item) => (
+                      <article key={item.question} className="rounded-2xl border border-slate-200 p-4 sm:p-5">
+                        <h4 className="text-sm font-bold leading-6">{item.question}</h4>
+                        <p className="mt-3 text-sm font-bold leading-6">Answer: {item.answer}</p>
+                        <p className="mt-2 text-sm leading-7 text-slate-600">{item.explanation}</p>
+                        <a href={`${MANUAL_URL}#page=${item.page}`} target="_blank" rel="noopener noreferrer"
+                          className={`${textLink} mt-3 inline-block text-xs leading-6`}>
+                          Source: NJ Driver Manual — {item.section}
+                        </a>
+                      </article>
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+            <a href="#practice-test" className={`${primaryButton} mt-6`}>Put your knowledge into practice</a>
+          </SectionCard>
+
+          <SectionCard
+            id="study-plan"
+            title="A practical way to prepare for test day"
+          >
+            <ol className="space-y-5">
+              {STUDY_STEPS.map((step, index) => (
+                <li
+                  key={step.title}
+                  className="flex gap-3"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#08194A] text-xs font-bold text-[#f9c80e]"
+                  >
+                    {index + 1}
+                  </span>
+
+                  <div>
+                    <h3 className="text-sm font-bold">
+                      {step.title}
+                    </h3>
+                    <p className="mt-1 text-sm leading-7 text-slate-600">
+                      {step.text}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+
+            <div className="mt-6 rounded-2xl bg-slate-50 p-4">
+              <h3 className="text-sm font-bold">
+                Make the explanation part of your practice.
+              </h3>
+              <p className="mt-2 text-sm leading-6 text-slate-600">
+                Understanding a rule helps you apply it when
+                a question is worded differently and when
+                you begin driving.
               </p>
-
-              <div className="mt-4 space-y-3">
-                {SAMPLE_QUESTIONS.map((item) => (
-                  <details
-                    key={item.question}
-                    className="rounded-2xl border border-slate-200 p-4"
-                  >
-                    <summary className="cursor-pointer text-sm font-bold leading-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#08194A]">
-                      {item.question}
-                    </summary>
-
-                    <p className="mt-3 text-sm font-bold">
-                      Answer: {item.answer}
-                    </p>
-
-                    <p className="mt-2 text-sm leading-6 text-slate-600">
-                      {item.explanation}
-                    </p>
-                  </details>
-                ))}
-              </div>
-
-              <a
-                href={MANUAL_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`${textLink} mt-5 inline-block text-sm`}
-              >
-                Study the complete NJ Driver Manual →
-              </a>
-            </SectionCard>
-
-            <SectionCard
-              id="study-plan"
-              title="A practical way to prepare for test day"
-            >
-              <ol className="space-y-5">
-                {STUDY_STEPS.map((step, index) => (
-                  <li
-                    key={step.title}
-                    className="flex gap-3"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#08194A] text-xs font-bold text-[#f9c80e]"
-                    >
-                      {index + 1}
-                    </span>
-
-                    <div>
-                      <h3 className="text-sm font-bold">
-                        {step.title}
-                      </h3>
-                      <p className="mt-1 text-sm leading-7 text-slate-600">
-                        {step.text}
-                      </p>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-
-              <div className="mt-6 rounded-2xl bg-slate-50 p-4">
-                <h3 className="text-sm font-bold">
-                  Make the explanation part of your practice.
-                </h3>
-                <p className="mt-2 text-sm leading-6 text-slate-600">
-                  Understanding a rule helps you apply it when
-                  a question is worded differently and when
-                  you begin driving.
-                </p>
-              </div>
-            </SectionCard>
-          </div>
+            </div>
+          </SectionCard>
 
           <section
             aria-labelledby="after-permit-title"
@@ -709,11 +794,19 @@ export default function PublicPracticeTestPage() {
                 </div>
 
                 <a
-                  href="/pricing"
+                  href={PLAY_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className={`${goldButton} mt-5 w-full`}
                 >
-                  Discover NJDrive50
+                  Get the Android app
                 </a>
+                <a href="/pricing" className="mt-3 block text-center text-xs font-semibold underline underline-offset-4">
+                  View subscription plans and terms
+                </a>
+                <p className="mt-3 text-xs leading-5 text-slate-300">
+                  Premium features require a subscription. Website practice stays free.
+                </p>
 
                 <a
                   href={LICENSE_URL}
@@ -772,8 +865,8 @@ export default function PublicPracticeTestPage() {
           <p>
             Created by NJDrive50 · Organic Brands LLC.
             Page updated{" "}
-            <time dateTime="2026-12-06">
-              December 6, 2026
+            <time dateTime={UPDATED_DATE}>
+              {UPDATED_LABEL}
             </time>
             .
           </p>

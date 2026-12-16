@@ -381,40 +381,20 @@ export default function PublicPracticeTestPage() {
 
       <header className="bg-[#08194A] text-white">
         <div className="mx-auto max-w-7xl px-4 pb-12 pt-5 sm:px-6 lg:px-8">
-          <div className="grid gap-y-4 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-center">
-            <div className="min-w-0 text-left sm:col-start-1 sm:row-start-1">
-              <p className="text-2xl font-black tracking-tight text-white sm:text-3xl">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-y-3 sm:gap-y-0">
+            <div className="col-start-1 row-start-1 min-w-0 self-center text-left sm:self-start">
+              <p className="whitespace-nowrap text-xl font-black tracking-tight text-white min-[360px]:text-2xl sm:text-3xl">
                 NJDrive50
               </p>
-              <p className="mt-1 text-xs font-medium text-slate-300 sm:text-sm">
+              <p className="mt-1 whitespace-nowrap text-[10px] font-medium text-slate-300 min-[360px]:text-xs sm:text-sm">
                 By Organic Brands LLC
               </p>
-
-              <nav
-                aria-label="Breadcrumb"
-                className="mt-3 text-xs text-slate-300"
-              >
-                <ol className="flex flex-wrap items-center gap-2">
-                  <li>
-                    <a
-                      href="/"
-                      className="font-bold underline underline-offset-4"
-                    >
-                      NJDrive50
-                    </a>
-                  </li>
-                  <li aria-hidden="true">/</li>
-                  <li aria-current="page">
-                    Permit practice test
-                  </li>
-                </ol>
-              </nav>
             </div>
 
             <a
               href={SITE_URL}
               aria-label="NJDrive50 home"
-              className="justify-self-center rounded-2xl sm:col-start-2 sm:row-start-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-4 focus-visible:ring-offset-[#08194A]"
+              className="col-start-2 row-start-1 justify-self-center rounded-2xl sm:row-span-2 sm:self-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-4 focus-visible:ring-offset-[#08194A]"
             >
               <Image
                 src={LOGO_PATH}
@@ -423,9 +403,24 @@ export default function PublicPracticeTestPage() {
                 height={112}
                 priority
                 unoptimized
-                className="h-24 w-24 object-contain sm:h-28 sm:w-28"
+                className="h-14 w-14 object-contain min-[360px]:h-20 min-[360px]:w-20 sm:h-28 sm:w-28"
               />
             </a>
+
+            <nav
+              aria-label="Breadcrumb"
+              className="col-span-3 row-start-2 text-xs text-slate-300 sm:col-span-1 sm:col-start-1 sm:mt-3"
+            >
+              <ol className="flex flex-wrap items-center gap-2">
+                <li>
+                  <a href="/" className="font-bold underline underline-offset-4">
+                    NJDrive50
+                  </a>
+                </li>
+                <li aria-hidden="true">/</li>
+                <li aria-current="page">Permit practice test</li>
+              </ol>
+            </nav>
           </div>
 
           <div className="mt-6 grid items-center gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">

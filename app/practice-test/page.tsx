@@ -1,9 +1,11 @@
 import type { Metadata } from "next"
+import Image from "next/image"
 import type { ReactNode } from "react"
 import PracticeTestPanel from "@/src/screens/PracticeTestPanel"
 
 const SITE_URL = "https://www.njdrive50.com"
 const PAGE_URL = `${SITE_URL}/practice-test`
+const LOGO_PATH = "/njdrive50Logo6.png"
 
 const PAGE_TITLE = "Free NJ Permit Practice Test: 100 Questions | NJDrive50"
 const UPDATED_DATE = "2026-12-13"
@@ -51,7 +53,7 @@ export const metadata: Metadata = {
     description: PAGE_DESCRIPTION,
     images: [
       {
-        url: `${SITE_URL}/njdrive50Logo6.png`,
+        url: `${SITE_URL}${LOGO_PATH}`,
         alt: "NJDrive50",
       },
     ],
@@ -60,7 +62,7 @@ export const metadata: Metadata = {
     card: "summary",
     title: PAGE_TITLE,
     description: PAGE_DESCRIPTION,
-    images: [`${SITE_URL}/njdrive50Logo6.png`],
+    images: [`${SITE_URL}${LOGO_PATH}`],
   },
 }
 
@@ -265,6 +267,7 @@ const structuredData = {
       name: "NJDrive50",
       legalName: "Organic Brands LLC",
       url: SITE_URL,
+      logo: `${SITE_URL}${LOGO_PATH}`,
     },
     {
       "@type": "WebPage",
@@ -378,25 +381,52 @@ export default function PublicPracticeTestPage() {
 
       <header className="bg-[#08194A] text-white">
         <div className="mx-auto max-w-7xl px-4 pb-12 pt-5 sm:px-6 lg:px-8">
-          <nav
-            aria-label="Breadcrumb"
-            className="text-xs text-slate-300"
-          >
-            <ol className="flex flex-wrap items-center gap-2">
-              <li>
-                <a
-                  href="/"
-                  className="font-bold underline underline-offset-4"
-                >
-                  NJDrive50
-                </a>
-              </li>
-              <li aria-hidden="true">/</li>
-              <li aria-current="page">
-                Permit practice test
-              </li>
-            </ol>
-          </nav>
+          <div className="grid gap-y-4 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-center">
+            <div className="min-w-0 text-left sm:col-start-1 sm:row-start-1">
+              <p className="text-2xl font-black tracking-tight text-white sm:text-3xl">
+                NJDrive50
+              </p>
+              <p className="mt-1 text-xs font-medium text-slate-300 sm:text-sm">
+                By Organic Brands LLC
+              </p>
+
+              <nav
+                aria-label="Breadcrumb"
+                className="mt-3 text-xs text-slate-300"
+              >
+                <ol className="flex flex-wrap items-center gap-2">
+                  <li>
+                    <a
+                      href="/"
+                      className="font-bold underline underline-offset-4"
+                    >
+                      NJDrive50
+                    </a>
+                  </li>
+                  <li aria-hidden="true">/</li>
+                  <li aria-current="page">
+                    Permit practice test
+                  </li>
+                </ol>
+              </nav>
+            </div>
+
+            <a
+              href={SITE_URL}
+              aria-label="NJDrive50 home"
+              className="justify-self-center rounded-2xl sm:col-start-2 sm:row-start-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-4 focus-visible:ring-offset-[#08194A]"
+            >
+              <Image
+                src={LOGO_PATH}
+                alt="NJDrive50 logo"
+                width={112}
+                height={112}
+                priority
+                unoptimized
+                className="h-24 w-24 object-contain sm:h-28 sm:w-28"
+              />
+            </a>
+          </div>
 
           <div className="mt-6 grid items-center gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
             <div>

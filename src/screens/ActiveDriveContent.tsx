@@ -504,7 +504,7 @@ function ActiveDriveContent({
       }
 
       return {
-        id: makeDriveId(),
+        id: fresh.driveId ?? makeDriveId(),
         startTime: new Date(savedStartTime).toISOString(),
         endTime: new Date(snapshotTime).toISOString(),
 

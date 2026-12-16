@@ -102,8 +102,10 @@ export default function LandingPageClient({
   ]
   const ctaLinkClass =
     "inline-flex min-h-[48px] w-full items-center justify-center rounded-xl bg-[#38BDF8] px-6 py-3 text-sm font-extrabold text-[#020617] shadow-[0_18px_40px_rgba(56,189,248,0.35)] transition hover:bg-[#0EA5E9] active:scale-[0.99] sm:w-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020617]"
+  const googlePlayLinkClass =
+    "inline-flex min-h-[48px] w-full items-center justify-center rounded-xl bg-[#F9C80E] px-6 py-3 text-center text-sm font-extrabold text-[#020617] shadow-[0_12px_32px_rgba(249,200,14,0.2)] transition hover:bg-[#FFDB4D] active:scale-[0.99] sm:w-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F9C80E] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020617]"
   const secondaryLinkClass =
-    "inline-flex min-h-[48px] w-full items-center justify-center rounded-xl border border-white/20 px-5 py-3 text-sm font-semibold text-white/85 transition hover:bg-white/5 active:scale-[0.99] sm:w-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-2 focus-visible:ring-offset-[#020617]"
+    "inline-flex min-h-[48px] w-full items-center justify-center rounded-xl border border-white/60 px-5 py-3 text-center text-sm font-semibold text-white transition hover:bg-white/10 active:scale-[0.99] sm:w-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#020617]"
   const navTextLinkClass =
     "rounded-sm transition hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
   const sectionLinkClass =
@@ -141,21 +143,21 @@ export default function LandingPageClient({
               FAQ
             </a>
             <Link href="/practice-test" className={navTextLinkClass}>
-              Practice Test
+              Free NJ Permit Practice Test
             </Link>
             <Link href="/login" className={navTextLinkClass}>
               Log in
             </Link>
             <a
               href={GOOGLE_PLAY_URL}
-              className="rounded-lg bg-[#38BDF8] px-4 py-1.5 text-xs font-bold text-[#020617] transition hover:bg-[#0EA5E9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+              className="rounded-lg bg-[#F9C80E] px-4 py-1.5 text-xs font-bold text-[#020617] transition hover:bg-[#FFDB4D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F9C80E] focus-visible:ring-offset-2 focus-visible:ring-offset-black"
             >
               Get the app
             </a>
           </nav>
           <a
             href={GOOGLE_PLAY_URL}
-            className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-lg bg-[#38BDF8] px-3 py-2 text-xs font-bold text-[#020617] transition hover:bg-[#0EA5E9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] focus-visible:ring-offset-2 focus-visible:ring-offset-black lg:hidden"
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-lg bg-[#F9C80E] px-3 py-2 text-xs font-bold text-[#020617] transition hover:bg-[#FFDB4D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F9C80E] focus-visible:ring-offset-2 focus-visible:ring-offset-black lg:hidden"
           >
             Get the app
           </a>
@@ -175,54 +177,63 @@ export default function LandingPageClient({
                 </span>
               </div>
               <h1 className="text-3xl font-extrabold tracking-tight sm:text-4xl md:text-5xl">
-                Keep your teen&apos;s{" "}
-                <span className="text-[#38BDF8]">
-                  NJ driving hours and road-test timeline
-                </span>{" "}
-                in one place
+                The <span className="text-[#38BDF8]">Teen Driving Log App</span>{" "}
+                for New Jersey Families
               </h1>
               <p className="mt-4 text-base leading-7 text-white/75 sm:mt-5">
-                NJDrive50 is designed to help New Jersey families organize
-                supervised driving practice, keep day and night driving progress
-                visible, monitor permit milestones, and prepare for NJMVC Form
-                BA-CSD.
+                Track supervised driving hours, monitor daytime and nighttime
+                driving totals, and keep your teen&apos;s New Jersey driving log
+                organized in one place.
               </p>
-              <p className="mt-3 text-sm leading-6 text-white/55">
-                A simpler way to organize driving-log details than paper notes,
-                spreadsheets, and last-minute searching.
+              <p className="mt-3 text-sm leading-7 text-white/65">
+                NJDrive50 helps New Jersey families track progress toward 50
+                supervised driving hours, monitor permit milestones, and organize
+                records for MVC certification—all without paper logs, spreadsheets,
+                or handwritten notes.
               </p>
-              <div className="mt-6 grid grid-cols-1 gap-3 sm:flex sm:flex-wrap sm:gap-4">
+              <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {[
-                  { value: "50", label: "Supervised hours to track" },
-                  { value: "10", label: "Hours during darkness" },
-                  { value: "6 mo", label: "Minimum permit wait" },
+                  { value: "50 Hours", label: "Supervised driving requirement" },
+                  { value: "10 Hours", label: "Included during darkness" },
+                  {
+                    value: "6 Months",
+                    label: "Minimum supervised practice period for qualifying drivers under 21",
+                  },
                 ].map(({ value, label }) => (
                   <div
                     key={label}
-                    className="flex min-h-[72px] flex-col justify-center rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-center"
+                    className="flex min-h-[76px] items-center gap-4 rounded-xl border border-white/10 bg-white/5 px-4 py-3 sm:flex-col sm:justify-center sm:gap-1 sm:text-center"
                   >
-                    <span className="text-xl font-extrabold text-[#38BDF8]">
+                    <span className="shrink-0 whitespace-nowrap text-lg font-extrabold text-[#38BDF8] sm:text-xl">
                       {value}
                     </span>
-                    <span className="text-[11px] text-white/55">{label}</span>
+                    <span className="text-sm leading-5 text-white/70 sm:text-xs">{label}</span>
                   </div>
                 ))}
               </div>
-              <div className="mt-7 grid grid-cols-1 gap-3 sm:flex sm:flex-wrap sm:items-center">
-                <a href={GOOGLE_PLAY_URL} className={ctaLinkClass}>
+              <p className="mt-3 text-xs leading-5 text-white/60">
+                The 50-hour requirement applies to drivers issued qualifying
+                permits while under age 21 on or after February 1, 2025.
+              </p>
+              <div className="mt-7 grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto] sm:items-stretch">
+                <a href={GOOGLE_PLAY_URL} className={`${googlePlayLinkClass} !w-full !px-3`}>
                   Get it on Google Play
                 </a>
-                <Link href="/pricing" className={secondaryLinkClass}>
-                  See pricing
+                <Link href="/practice-test" className={`${secondaryLinkClass} !w-full !px-3`}>
+                  Free NJ Permit Practice Test
                 </Link>
-                <Link href="/practice-test" className={secondaryLinkClass}>
-                  Try the NJ Practice Test
+                <Link href="/pricing" className={`${secondaryLinkClass} !w-full !px-3`}>
+                  See Pricing
                 </Link>
               </div>
-              <p className="mt-4 max-w-xl text-xs leading-6 text-white/45">
-                NJDrive50 is an organizational tool. It is not affiliated with
-                the New Jersey Motor Vehicle Commission and does not determine
-                licensing or road-test eligibility.
+              <p className="mt-3 text-xs leading-5 text-white/65">
+                Available for Android. Premium features require a subscription.
+              </p>
+              <p className="mt-4 max-w-xl text-xs leading-6 text-white/50">
+                NJDrive50 is an independent organizational tool and is not
+                affiliated with the New Jersey Motor Vehicle Commission (MVC).
+                Licensing, permit, and road-test eligibility are determined solely
+                by the MVC.
               </p>
             </div>
             <div className="flex w-full flex-1 justify-center md:justify-end">
@@ -327,7 +338,7 @@ export default function LandingPageClient({
               </div>
               <a
                 href={GOOGLE_PLAY_URL}
-                className={`${ctaLinkClass} sm:shrink-0`}
+                className={`${googlePlayLinkClass} sm:shrink-0`}
               >
                 Get it on Google Play
               </a>
@@ -370,7 +381,7 @@ export default function LandingPageClient({
             <div className="mt-6 flex flex-col gap-4 rounded-2xl border border-[#38BDF8]/20 bg-[#38BDF8]/5 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
               <div>
                 <h3 className="text-lg font-bold text-white">
-                  Free NJ Practice Test
+                  Free NJ Permit Practice Test
                 </h3>
                 <p className="mt-2 text-sm leading-7 text-white/65">
                   Help your teen prepare for the New Jersey knowledge exam with
@@ -381,7 +392,7 @@ export default function LandingPageClient({
                 href="/practice-test"
                 className={`${ctaLinkClass} sm:shrink-0`}
               >
-                Start Practice Test
+                Free NJ Permit Practice Test
               </Link>
             </div>
           </div>
@@ -393,7 +404,7 @@ export default function LandingPageClient({
                 Features
               </p>
               <h2 className="text-2xl font-extrabold tracking-tight sm:text-3xl">
-                Built for details a basic spreadsheet can miss
+                Track Supervised Driving Hours, Day and Night
               </h2>
               <p className="mx-auto mt-3 max-w-2xl text-base leading-7 text-white/65">
                 Keep driving progress, permit timing, and driving-log
@@ -478,7 +489,7 @@ export default function LandingPageClient({
                       ? "Renews at $29.99 per year until canceled through Google Play."
                       : "Renews at $4.99 per month until canceled through Google Play."}
                   </p>
-                  <a href={GOOGLE_PLAY_URL} className={`${ctaLinkClass} mt-4 !w-full`}>
+                  <a href={GOOGLE_PLAY_URL} className={`${googlePlayLinkClass} mt-4 !w-full`}>
                     Get the app to subscribe
                   </a>
                 </div>
@@ -684,7 +695,7 @@ export default function LandingPageClient({
               Get started
             </p>
             <h2 className="text-2xl font-extrabold tracking-tight sm:text-3xl md:text-4xl">
-              A clearer way to organize NJ supervised-driving progress
+              Start Tracking Your Teen&apos;s Driving Hours
             </h2>
             <p className="mx-auto mt-4 max-w-md text-base leading-7 text-white/65">
               Download NJDrive50 on Google Play and choose your subscription
@@ -692,19 +703,19 @@ export default function LandingPageClient({
               NJ practice test here on the website.
             </p>
             <div className="mt-8 grid grid-cols-1 gap-3 sm:flex sm:flex-wrap sm:justify-center">
-              <a href={GOOGLE_PLAY_URL} className={ctaLinkClass}>
+              <a href={GOOGLE_PLAY_URL} className={googlePlayLinkClass}>
                 Get it on Google Play
               </a>
-              <Link href="/pricing" className={secondaryLinkClass}>
-                Compare plans
-              </Link>
               <Link href="/practice-test" className={secondaryLinkClass}>
-                Try the NJ Practice Test
+                Free NJ Permit Practice Test
               </Link>
-              <Link href="/zyropro-promotion-terms" className={secondaryLinkClass}>
-                Read launch promotion details
+              <Link href="/pricing" className={secondaryLinkClass}>
+                See Pricing
               </Link>
             </div>
+            <Link href="/zyropro-promotion-terms" className="mt-5 inline-block text-sm text-white/65 underline underline-offset-4 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
+              Read launch promotion details
+            </Link>
             <p className="mx-auto mt-4 max-w-lg text-xs leading-6 text-white/45">
               NJDrive50 does not process payments through this website, does not
               determine NJMVC licensing eligibility, and is not affiliated with
@@ -727,8 +738,8 @@ export default function LandingPageClient({
               </span>
             </div>
             <p className="mt-2 max-w-[32ch] text-xs leading-6 text-white/40">
-              A New Jersey driving-log organizer for parents and teens tracking
-              supervised practice, nighttime progress, and permit milestones.
+              A New Jersey teen driving log app for tracking supervised practice,
+              daytime and nighttime hours, and permit milestones.
             </p>
           </div>
           <div className="flex flex-col gap-2 text-sm text-white/40">
@@ -821,7 +832,7 @@ export default function LandingPageClient({
               href="/practice-test"
               className="min-h-[44px] py-1 hover:text-white/70"
             >
-              NJ Practice Test
+              Free NJ Permit Practice Test
             </Link>
           </div>
           <div className="flex flex-col gap-2 text-sm text-white/40">
@@ -845,7 +856,7 @@ export default function LandingPageClient({
         <div className="flex items-center gap-2">
           <a
             href={GOOGLE_PLAY_URL}
-            className="inline-flex min-h-[52px] flex-1 items-center justify-center rounded-xl bg-[#38BDF8] px-5 py-3 text-sm font-extrabold text-[#020617] shadow-[0_18px_40px_rgba(56,189,248,0.35)] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020617]"
+            className="inline-flex min-h-[52px] flex-1 items-center justify-center rounded-xl bg-[#F9C80E] px-5 py-3 text-sm font-extrabold text-[#020617] shadow-[0_18px_40px_rgba(249,200,14,0.2)] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F9C80E] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020617]"
           >
             Get it on Google Play
           </a>

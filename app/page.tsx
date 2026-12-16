@@ -7,16 +7,19 @@ const GOOGLE_PLAY_URL =
   "https://play.google.com/store/apps/details?id=com.njdrive50.app"
 
 const metaTitle =
-  "NJDrive50 | New Jersey Driving Log App for Parents and Teen Drivers"
+  "NJ Teen Driving Log App & Hours Tracker | NJDrive50"
 
 const metaDescription =
-  "Track New Jersey supervised driving hours, day and night progress, permit milestones, and BA-CSD preparation with NJDrive50 for Android. Available on Google Play."
+  "Track New Jersey supervised driving hours, day and night totals, and permit milestones with NJDrive50, the teen driving log app for Android."
 
 export const metadata: Metadata = {
-  title: metaTitle,
+  title: { absolute: metaTitle },
   description: metaDescription,
   keywords: [
     "NJDrive50",
+    "NJ teen driving log app",
+    "teen driving log app",
+    "supervised driving hours tracker",
     "New Jersey driving log",
     "NJ supervised driving hours",
     "NJ teen driving requirements",
@@ -53,7 +56,7 @@ export const metadata: Metadata = {
         url: OG_IMAGE_URL,
         width: 1200,
         height: 630,
-        alt: "NJDrive50 New Jersey driving log app",
+        alt: "NJDrive50 New Jersey teen driving log app",
       },
     ],
   },
@@ -64,7 +67,7 @@ export const metadata: Metadata = {
     images: [
       {
         url: OG_IMAGE_URL,
-        alt: "NJDrive50 New Jersey driving log app",
+        alt: "NJDrive50 New Jersey teen driving log app",
       },
     ],
   },
